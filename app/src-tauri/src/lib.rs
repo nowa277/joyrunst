@@ -43,9 +43,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![greet])
         .setup(|_app| {
             // adb 单一解析链失败 → 显式中止 (GUI 离开 adb 无法工作)
-            let adb = Arc::new(jr_adb::Adb::detect().expect(
-                "adb not found: 安装 platform-tools 或设置 RUNST_ADB 指向可执行文件",
-            ));
+            let adb = Arc::new(
+                jr_adb::Adb::detect()
+                    .expect("adb not found: 安装 platform-tools 或设置 RUNST_ADB 指向可执行文件"),
+            );
             let discovery = jr_engine::Discovery::spawn(Arc::clone(&adb));
             let spawner: Arc<dyn jr_engine::ChannelSpawner> = Arc::new(jr_engine::RealSpawner);
             let handle = jr_engine::DeviceActor::spawn(

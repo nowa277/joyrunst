@@ -169,6 +169,9 @@ pub trait InjectChannel: Send {
 
     fn mode(&self) -> ChannelMode;
     fn diagnostics(&self) -> Diagnostics;
+    /// 通道实际绑定的设备序列号 (自动选机时为探测到的真实 serial,
+    /// 对应 RS playback.py:172 的 `device.udid or request.udid`)。
+    fn udid(&self) -> &str;
 }
 
 /// 通道工厂 — 状态机经它创建通道; 测试用 mock 实现替换 (test-util)。
@@ -573,6 +576,10 @@ impl InjectChannel for TestProviderChannel {
             injections: self.injections.clone(),
         }
     }
+
+    fn udid(&self) -> &str {
+        &self.udid
+    }
 }
 
 impl AndroidOptions {
@@ -669,6 +676,10 @@ impl InjectChannel for SettingsChannel {
             options: self.options,
             injections: self.injections.clone(),
         }
+    }
+
+    fn udid(&self) -> &str {
+        &self.udid
     }
 }
 

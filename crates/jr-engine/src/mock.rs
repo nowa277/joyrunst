@@ -83,6 +83,7 @@ pub struct MockChannel {
     mode: ChannelMode,
     options: AndroidOptions,
     probe: MockProbe,
+    udid: String,
 }
 
 impl MockChannel {
@@ -94,15 +95,17 @@ impl MockChannel {
             mode,
             options: AndroidOptions::default(),
             probe: probe.clone(),
+            udid: String::new(),
         };
         (channel, probe)
     }
 
-    fn from_shared(mode: ChannelMode, probe: MockProbe) -> Self {
+    fn from_shared(mode: ChannelMode, probe: MockProbe, udid: String) -> Self {
         Self {
             mode,
             options: AndroidOptions::default(),
             probe,
+            udid,
         }
     }
 }
@@ -171,6 +174,10 @@ impl InjectChannel for MockChannel {
             injections: Default::default(),
         }
     }
+
+    fn udid(&self) -> &str {
+        &self.udid
+    }
 }
 
 /// mock 工厂 — 固定返回 settings/testprovider 通道, 并保留 [`MockProbe`]
@@ -203,12 +210,13 @@ impl ChannelSpawner for MockSpawner {
     async fn spawn_channel(
         &self,
         _adb: Arc<jr_adb::Adb>,
-        _target: Target,
+        target: Target,
         _options: AndroidOptions,
     ) -> Result<Box<dyn InjectChannel>, EngineError> {
         Ok(Box::new(MockChannel::from_shared(
             self.mode,
             self.probe.clone(),
+            target.serial().to_owned(),
         )))
     }
 }

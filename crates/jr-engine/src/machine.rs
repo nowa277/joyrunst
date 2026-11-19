@@ -460,7 +460,17 @@ impl Machine {
                     // 对应 RS _connect_via_app; testprovider 通道为无操作)
                     device.arm().await?;
                     self.device = Some(device);
-                    self.udid = Some(serial);
+                    // RS playback.py:172: 优先通道实际 serial (自动选机时为探测值)
+                    let resolved = self
+                        .device
+                        .as_ref()
+                        .map(|d| d.udid().to_owned())
+                        .unwrap_or_default();
+                    self.udid = Some(if resolved.is_empty() {
+                        serial
+                    } else {
+                        resolved
+                    });
                 }
                 Ok(Err(e)) => {
                     self.state = State::Error;
