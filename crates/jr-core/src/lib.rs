@@ -122,6 +122,8 @@ pub fn route_points(items: &[Point]) -> Result<Vec<Point>, RouteError> {
 /// 播放设置 7 字段 — motion.py:22-49。
 ///
 /// JSON 语义 = RS 整包替换: 缺字段回落默认值 (motion.py:36 `asdict | data`), 未知字段报错。
+/// 不变式: 传给 [`Motion::new`] / [`Motion::advance`] 前必须经 [`Settings::validate`]
+/// (crate 内部所有入口都先校验); 绕过校验手工构造时, 边界行为未定义。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Settings {
     pub speed_kmh: f64,
@@ -383,6 +385,7 @@ impl Motion {
             .map(|pair| distance_meters(pair[0], pair[1]))
             .collect();
         let total: f64 = lengths.iter().sum();
+        // INVARIANT: random_seed 已由 validate() 校验在 0..=2^31-1, cast 无损
         let phase = PyRandom::new(settings.random_seed as u32).random() * TAU;
         let lateral = LateralNoise::new(settings.random_seed);
         Self {
@@ -408,7 +411,7 @@ impl Motion {
         self.distance += speed / 3.6 * dt;
         let done = self.distance >= self.total && !settings.loop_;
         if settings.loop_ {
-            // Python int() 向零截断; 里程非负时与 floor 相同。
+            // Python int() 向零截断; 里程非负 (speed > 0, dt >= 0) 时与 floor 相同。
             self.laps += (self.distance / self.total) as u64;
             self.distance %= self.total;
         } else {

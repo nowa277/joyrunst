@@ -262,8 +262,6 @@ pub enum Error {
         exit: i32,
         text: String,
     },
-    #[error("no device selected")]
-    NoDevice,
 }
 
 /// `RUNST_ADB` 候选: 已设置且指向真实文件才生效 (空值/坏路径回落后续链路)。

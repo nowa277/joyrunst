@@ -781,11 +781,8 @@ impl Machine {
     }
 }
 
-/// RS: name 截断到 120 字符 (playback.py:50, 121), 空名回落 "Route"。
+/// RS: `str(name)[:120]` (playback.py:50, 121) — 无 trim、空串保持空串;
+/// 缺名回落 "Route" 由 HTTP 层在键缺失时处理 (web.py:92)。
 fn truncate_name(name: String) -> String {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return "Route".to_owned();
-    }
-    trimmed.chars().take(120).collect()
+    name.chars().take(120).collect()
 }
