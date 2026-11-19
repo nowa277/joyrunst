@@ -10,4 +10,5 @@ lints.workspace = true
 [dependencies]
 tokio = { workspace = true }
 thiserror = { workspace = true }
+serde = { workspace = true }
 tracing = { workspace = true }

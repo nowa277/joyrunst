@@ -5,7 +5,26 @@
 //! 本 crate 只负责进程与文本层; 语义级成败判断提供 [`Adb::shell_checked`],
 //! 需要原始输出的调用方 (如 `cmd location help` 的 -1/255 特判) 用 [`Adb::run`]。
 
+use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, time::Duration};
+
+/// 统一子命令超时 — android.py:73 的 15s (adbtools.py 按 8/10/20s 微调, 收口到该值)。
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// android.py:92-95 的错误嗅探标记 (对小写化后的合并文本做子串匹配)。
+const ERROR_MARKERS: [&str; 5] = [
+    "error:",
+    "exception",
+    "failed",
+    "cannot connect",
+    "unknown command",
+];
+
+/// PATH/home 探测用的可执行文件名 (Windows 需 .exe 后缀, 与 shutil.which 一致)。
+#[cfg(windows)]
+const ADB_FILE: &str = "adb.exe";
+#[cfg(not(windows))]
+const ADB_FILE: &str = "adb";
 
 /// adb 可执行封装。
 #[derive(Debug, Clone)]
@@ -20,7 +39,16 @@ impl Adb {
     /// # Errors
     /// 找不到可执行文件时返回 [`Error::ExecutableNotFound`]。
     pub fn detect() -> Result<Self, Error> {
-        todo!()
+        env_candidate()
+            .or_else(path_candidate)
+            .or_else(home_candidate)
+            .map(|executable| Self { executable })
+            .ok_or(Error::ExecutableNotFound)
+    }
+
+    /// 以显式可执行路径构造 — 供测试注入假 adb (生产入口是 [`Adb::detect`])。
+    pub fn from_path(path: PathBuf) -> Self {
+        Self { executable: path }
     }
 
     /// 可执行文件路径。
@@ -36,7 +64,57 @@ impl Adb {
     /// # Errors
     /// [`Error::Spawn`] / [`Error::Timeout`]。
     pub async fn run(&self, args: &[&str], timeout: Duration) -> Result<RunOutput, Error> {
-        todo!()
+        let (exit_code, stdout, stderr) = self.spawn_captured(args, timeout).await?;
+        let mut text = stdout;
+        text.push_str(&stderr);
+        Ok(RunOutput {
+            exit_code,
+            text: text.trim().to_string(),
+        })
+    }
+
+    /// 分离 stdout/stderr 的原始执行层 — 供调用方实现 android.py:80-91 的
+    /// `cmd location help` 退出码 -1/255 特判 (该特判需要 "stderr 为空" 这一条件,
+    /// 合并输出无法表达)。
+    ///
+    /// # Errors
+    /// [`Error::Spawn`] / [`Error::Timeout`]。
+    pub async fn run_split(&self, args: &[&str], timeout: Duration) -> Result<SplitOutput, Error> {
+        let (exit_code, stdout, stderr) = self.spawn_captured(args, timeout).await?;
+        Ok(SplitOutput {
+            exit_code,
+            stdout: stdout.trim().to_string(),
+            stderr: stderr.trim().to_string(),
+        })
+    }
+
+    /// [`run`](Self::run) 与 [`run_split`](Self::run_split) 的公共底层:
+    /// spawn (超时即 kill) + 捕获; 返回退出码与 **未 trim** 的 lossy stdout/stderr。
+    async fn spawn_captured(
+        &self,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<(i32, String, String), Error> {
+        let output = tokio::time::timeout(
+            timeout,
+            tokio::process::Command::new(&self.executable)
+                .args(args)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| Error::Timeout {
+            args: owned_args(args),
+            timeout,
+        })?
+        .map_err(Error::Spawn)?;
+
+        Ok((
+            // 信号终止的进程拿不到退出码, 记 -1 (仍非零, 错误判定语义不变)。
+            output.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ))
     }
 
     /// `adb devices -l` 解析 — 跳过表头与空行, 解析 serial/state/model。
@@ -45,7 +123,11 @@ impl Adb {
     /// # Errors
     /// 仅 spawn/timeout 层错误。
     pub async fn devices(&self) -> Result<Vec<DeviceInfo>, Error> {
-        todo!()
+        let out = self.run(&["devices", "-l"], COMMAND_TIMEOUT).await?;
+        if out.exit_code != 0 {
+            return Ok(Vec::new());
+        }
+        Ok(parse_devices(&out.text))
     }
 
     /// `adb -s <serial> get-state` — device/offline/unauthorized; 其余输出或非零 =
@@ -54,7 +136,13 @@ impl Adb {
     /// # Errors
     /// 仅 spawn/timeout 层错误。
     pub async fn get_state(&self, serial: &str) -> Result<DeviceState, Error> {
-        todo!()
+        let out = self
+            .run(&["-s", serial, "get-state"], COMMAND_TIMEOUT)
+            .await?;
+        if out.exit_code != 0 {
+            return Ok(DeviceState::Missing);
+        }
+        Ok(state_from(&out.text))
     }
 
     /// 语义层 shell: `adb -s <serial> shell <args>`。
@@ -70,7 +158,14 @@ impl Adb {
         args: &[&str],
         timeout: Duration,
     ) -> Result<String, Error> {
-        todo!()
+        let mut full_args: Vec<&str> = Vec::with_capacity(args.len() + 3);
+        full_args.extend(["-s", serial, "shell"]);
+        full_args.extend_from_slice(args);
+        let out = self.run(&full_args, timeout).await?;
+        if out.is_error() {
+            return Err(command_failed(&full_args, &out));
+        }
+        Ok(out.text)
     }
 
     /// `adb connect <addr>` — 返回合并文本; 成功判断 = rc==0 且文本含 "connected"
@@ -79,7 +174,17 @@ impl Adb {
     /// # Errors
     /// 判定为失败时 [`Error::CommandFailed`]。
     pub async fn connect_wifi(&self, address: &str) -> Result<String, Error> {
-        todo!()
+        let out = self.run(&["connect", address], COMMAND_TIMEOUT).await?;
+        let lower = out.text.to_lowercase();
+        if out.exit_code == 0
+            && lower.contains("connected")
+            && !lower.contains("cannot")
+            && !lower.contains("failed")
+        {
+            Ok(out.text)
+        } else {
+            Err(command_failed(&["connect", address], &out))
+        }
     }
 
     /// adb server 自愈: `kill-server` + 短暂等待 + `start-server` (joyrun_up.sh:28-31)。
@@ -87,7 +192,10 @@ impl Adb {
     /// # Errors
     /// spawn/timeout。
     pub async fn restart_server(&self) -> Result<(), Error> {
-        todo!()
+        self.run(&["kill-server"], COMMAND_TIMEOUT).await?;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        self.run(&["start-server"], COMMAND_TIMEOUT).await?;
+        Ok(())
     }
 }
 
@@ -103,12 +211,22 @@ impl RunOutput {
     /// android.py:92-95 的文本+退出码嗅探 (不含 help 特判)。
     #[must_use]
     pub fn is_error(&self) -> bool {
-        todo!()
+        self.exit_code != 0 || sniff_error(&self.text)
     }
 }
 
+/// 分离 stdout/stderr 的原始输出 ([`Adb::run_split`])。
+#[derive(Debug, Clone)]
+pub struct SplitOutput {
+    pub exit_code: i32,
+    /// utf8 lossy, 尾部空白 trim。
+    pub stdout: String,
+    /// 同上。
+    pub stderr: String,
+}
+
 /// `adb devices -l` 中的单设备信息。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceInfo {
     pub serial: String,
     pub state: DeviceState,
@@ -116,7 +234,8 @@ pub struct DeviceInfo {
 }
 
 /// 设备在线状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum DeviceState {
     Device,
     Offline,
@@ -145,6 +264,84 @@ pub enum Error {
     },
     #[error("no device selected")]
     NoDevice,
+}
+
+/// `RUNST_ADB` 候选: 已设置且指向真实文件才生效 (空值/坏路径回落后续链路)。
+fn env_candidate() -> Option<PathBuf> {
+    let raw = std::env::var_os("RUNST_ADB")?;
+    if raw.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(raw);
+    path.is_file().then_some(path)
+}
+
+/// 逐 `PATH` 目录探测 adb。
+fn path_candidate() -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|dir| dir.join(ADB_FILE))
+        .find(|candidate| candidate.is_file())
+}
+
+/// `~/.local/bin/adb` 候选 (joyrun 环境的常规安装位)。
+fn home_candidate() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    let path = PathBuf::from(home).join(".local/bin").join(ADB_FILE);
+    path.is_file().then_some(path)
+}
+
+/// 小写化子串嗅探 — android.py:92-93。
+fn sniff_error(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    ERROR_MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
+fn owned_args(args: &[&str]) -> Vec<String> {
+    args.iter().map(|arg| (*arg).to_string()).collect()
+}
+
+fn command_failed(args: &[&str], out: &RunOutput) -> Error {
+    Error::CommandFailed {
+        args: owned_args(args),
+        exit: out.exit_code,
+        text: out.text.clone(),
+    }
+}
+
+/// `adb devices -l` 解析 — adbtools.py:25-46: 跳过首行表头与空行, 少于两列的行丢弃。
+fn parse_devices(text: &str) -> Vec<DeviceInfo> {
+    text.lines().skip(1).filter_map(parse_device_line).collect()
+}
+
+fn parse_device_line(line: &str) -> Option<DeviceInfo> {
+    let line = line.trim();
+    if line.is_empty() {
+        return None;
+    }
+    let mut parts = line.split_whitespace();
+    let serial = parts.next()?;
+    let state = parts.next()?;
+    let model = parts
+        .filter_map(|kv| kv.split_once(':'))
+        .find(|(key, _)| *key == "model")
+        .map(|(_, value)| value.to_string())
+        .unwrap_or_default();
+    Some(DeviceInfo {
+        serial: serial.to_string(),
+        state: state_from(state),
+        model,
+    })
+}
+
+/// 状态映射 — contract: device/offline/unauthorized 之外一律 Missing。
+fn state_from(raw: &str) -> DeviceState {
+    match raw {
+        "device" => DeviceState::Device,
+        "offline" => DeviceState::Offline,
+        "unauthorized" => DeviceState::Unauthorized,
+        _ => DeviceState::Missing,
+    }
 }
 
 #[cfg(test)]

@@ -1773,6 +1773,7 @@ dependencies = [
 name = "jr-adb"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -1796,7 +1797,9 @@ dependencies = [
  "async-trait",
  "jr-adb",
  "jr-core",
+ "jr-engine",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -1807,12 +1810,16 @@ name = "jr-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "http",
+ "http-body-util",
+ "jr-adb",
  "jr-core",
  "jr-engine",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tower",
  "tower-http",
  "tracing",
 ]
