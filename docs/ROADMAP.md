@@ -56,14 +56,36 @@ reference/ 快照 (rust-port 流程), 每期收尾 rust-review; **真机验收�
 **依赖决策**: D1 (单守护进程 — 由"统一 Rust"指令推导), D4 (双通道并行 — 推荐默认),
 D10 (键位冻结), D14 (Motion 基准 — 推荐默认)。
 
-## M2 — 多设备状态机 + 预置/守卫/看门狗
+## M2 — 多设备状态机 + 预置/守卫/看门狗 + 接入状态机
 
-**目标**: DeviceManager 独占所有权; 预置/守卫/桥/看门狗任务化进内核。
+**目标**: DeviceManager 独占所有权; 预置/守卫/桥/看门狗任务化进内核;
+**设备接入状态机** — 用户 2026-11-19 明确的最终期望: "不同设备开启调试后, 连接 USB
+就自动识别 app 状态, 判断是否需要重装, 如果不用, 自动注入虚拟定位/路线/人脸"。
 
 **涉及模块**: `kernel/device` (DeviceManager), `kernel/preset` (jrdevice opt-in 写策略,
 adbtools.py:113-128 等价), `kernel/registry` (devices.json 兼容读, D9 默认),
 `kernel/guard` (face_watch 任务化: uiautomator 轮询→tap), `kernel/watchdog`
-(FeedGuard + error 自愈, D8 默认 A); GUI 增多设备视图。
+(FeedGuard + error 自愈, D8 默认 A), **`kernel/onboard` (接入状态机, 见下)**;
+GUI 增多设备视图。
+
+### 接入状态机 (M2 新增核心, 需求源自用户指令)
+
+```
+USB 插入 (adb devices 出现新 serial)
+├─ unauthorized?  → GUI 提示手机上点授权 (唯一人工步骤之一)
+├─ ROM 探测       → mode = testprovider|settings (复用 M1 探测)
+├─ app 状态检查    → pm path / dumpsys version / 签名比对 (坑 #4)
+│   ├─ 未装补丁包   → install lspatched APK (华为: 需按指纹 → GUI 弹指引, 人工步骤)
+│   └─ 已装 stock 签名 → 提示重装 (丢登录态, 显式确认)
+├─ 权限/开关       → pm grant ×4 / appops mock_location / 定位总开关 (按 ROM 幂等)
+├─ 注入参数        → jrstep_cadence/jrstep_on/jrface_on (幂等)
+├─ 人脸图          → 未配置推默认图 / 已配置校验设备侧文件 (face_set.sh 等价)
+├─ 设备标识        → jrdevice opt-in (已值绝不覆盖, 坑 #11) / jrdevice_rand=0
+├─ 登录检查        → jrdiag 法查 Flutter prefs (坑 #10) — 未登录 → GUI 提示登录 (人工)
+└─ connect → mode 确认 → ready (GUI 每步显示状态)
+```
+**不可自动化的环节** (硬件/账号性质, 状态机显式停在对应节点等用户): 手机授权弹窗、
+华为按指纹装包、app 登录、人脸图选图。其余全自动; 每步幂等可重入 (重插重跑无害)。
 
 **验收标准** (≥2 台真机并行):
 1. 同一 serial 第二个会话结构性拒绝 (双实例坑消失)
@@ -73,6 +95,9 @@ adbtools.py:113-128 等价), `kernel/registry` (devices.json 兼容读, D9 默�
 5. 模拟 MagicOS 拆 provider → error → 自愈恢复注入 (D8 方案生效, 空窗可观测)
 6. devices.json 备份/校验行为等价 (bak 时间戳/留 10 份)
 7. GUI 多设备卡可见流水线步骤结果
+8. **接入状态机**: 一台"从没见过"的设备插 USB → 状态机自动走完上述链 → 可注入;
+   中途拔线重插 → 从中断节点幂等续走
+9. 登录检查能区分"未登录"与"已登录" (jrdiag 取证法, 坑 #10 固化)
 
 **依赖决策**: D6 (默认单线程轮询), D8 (默认 A), D9 (默认 devices.json 兼容读)。
 
