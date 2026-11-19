@@ -165,34 +165,39 @@ impl Fleet {
             .await?;
 
         // 连接成功: 物理设备级查重 (通道实际 serial 可能与请求 key 不同 — 自动选机)。
+        // 冲突判定与注册都在锁内完成, await 点在锁外 (clippy::await-holding-lock)。
         let resolved = handle.status().udid.unwrap_or_else(|| key.clone());
-        {
+        let collision = {
             let mut inner = self.inner.lock().expect("fleet lock poisoned");
-            if inner.sessions.iter().any(|(_, e)| {
+            let collision = inner.sessions.iter().any(|(_, e)| {
                 e.key != key && e.handle.status().udid.as_deref() == Some(resolved.as_str())
-            }) {
-                drop(inner);
-                let _ = handle.call(|reply| Command::Disconnect { reply }).await;
-                return Err(EngineError::Invalid(format!(
-                    "device {resolved} already has an active session"
-                )));
+            });
+            if !collision {
+                let watchdog = crate::watchdog::spawn(
+                    key.clone(),
+                    handle.clone(),
+                    target.clone(),
+                    options,
+                    self.watchdog,
+                );
+                inner.sessions.insert(
+                    key.clone(),
+                    SessionEntry {
+                        key: key.clone(),
+                        handle: handle.clone(),
+                        watchdog: Some(watchdog),
+                    },
+                );
+                inner.active = Some(key.clone());
             }
-            let watchdog = crate::watchdog::spawn(
-                key.clone(),
-                handle.clone(),
-                target.clone(),
-                options,
-                self.watchdog,
-            );
-            inner.sessions.insert(
-                key.clone(),
-                SessionEntry {
-                    key: key.clone(),
-                    handle: handle.clone(),
-                    watchdog: Some(watchdog),
-                },
-            );
-            inner.active = Some(key.clone());
+            collision
+        };
+        if collision {
+            // 冲突: 断开新会话并报错 (锁已释放, await 安全)
+            let _ = handle.call(|reply| Command::Disconnect { reply }).await;
+            return Err(EngineError::Invalid(format!(
+                "device {resolved} already has an active session"
+            )));
         }
         Ok((key, handle))
     }
@@ -204,12 +209,11 @@ impl Fleet {
     pub async fn disconnect(&self, key: &str) -> Result<(), EngineError> {
         let entry = {
             let mut inner = self.inner.lock().expect("fleet lock poisoned");
-            inner.sessions.remove(key).map(|e| {
-                if inner.active.as_deref() == Some(key) {
-                    inner.active = None;
-                }
-                e
-            })
+            let entry = inner.sessions.remove(key);
+            if entry.is_some() && inner.active.as_deref() == Some(key) {
+                inner.active = None;
+            }
+            entry
         };
         let Some(entry) = entry else {
             return Ok(());

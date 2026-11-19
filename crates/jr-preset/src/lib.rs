@@ -21,7 +21,11 @@ pub struct PresetParams {
 impl Default for PresetParams {
     /// 未登记设备默认 (main.py:204-205): testprovider / 131。
     fn default() -> Self {
-        Self { mode: "testprovider".to_owned(), cadence: 131, jrdevice: String::new() }
+        Self {
+            mode: "testprovider".to_owned(),
+            cadence: 131,
+            jrdevice: String::new(),
+        }
     }
 }
 
