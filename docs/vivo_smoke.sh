@@ -15,11 +15,15 @@ systemctl --user stop route-studio@vivo 2>/dev/null || true
 adb -s "$S" shell cmd location set-location-enabled true 2>/dev/null || true
 
 echo "== 1. connect (期望 mode=testprovider) =="
-J connect "{\"platform\":\"android\",\"udid\":\"$S\"}" | python3 -c "
+BODY=$(J connect "{\"platform\":\"android\",\"udid\":\"$S\"}")
+echo "  原始响应: $BODY"
+echo "$BODY" | python3 -c "
 import json,sys
 d=json.load(sys.stdin)
-print('state:',d['state'],'| mode:',(d['diagnostics'] or {}).get('mode'),'| error:',d['error'])
-sys.exit(0 if d['state']=='ready' else 1)" || { echo "!! connect 失败, 中止"; exit 1; }
+if 'error' in d:
+    print('!! connect 错误:', d['error']); sys.exit(1)
+print('state:',d['state'],'| mode:',(d['diagnostics'] or {}).get('mode'))
+sys.exit(0 if d['state']=='ready' else 1)" || { echo "!! connect 失败, 中止 (若为 location disabled: adb -s $S shell cmd location set-location-enabled true 后重跑)"; exit 1; }
 
 echo "== 2. import + route =="
 python3 -c "
