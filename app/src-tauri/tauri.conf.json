@@ -1,0 +1,38 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "runst",
+  "version": "0.1.0",
+  "identifier": "dev.runst.app",
+  "build": {
+    "beforeDevCommand": {
+      "script": "trunk serve",
+      "cwd": "../frontend"
+    },
+    "beforeBuildCommand": {
+      "script": "trunk build",
+      "cwd": "../frontend"
+    },
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "../frontend/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "runst",
+        "width": 1100,
+        "height": 760
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/icon.png"
+    ]
+  }
+}

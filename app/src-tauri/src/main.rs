@@ -1,2 +1,7 @@
-//! Tauri 2 桌面壳占位 — 由 Wave 1 ③ 脚手架代理补全 (窗口/托盘/文件对话框/jr-server 启动)。
-fn main() {}
+// Prevents additional console window on Windows in release, DO NOT REMOVE!!
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+// Tauri 2 标准双文件结构: main.rs 薄封装, 实际逻辑在 lib.rs (pub fn run)。
+fn main() {
+    app::run()
+}

@@ -1,0 +1,27 @@
+# Leptos CSR 前端 — 独立 Cargo 工作区 (wasm32-unknown-unknown 目标)。
+# 顶部空 [workspace] 使其退出仓库根 workspace, 依赖版本与根 Cargo.lock 互不影响。
+[workspace]
+
+[package]
+name = "runst-frontend"
+description = "runst 前端 (Leptos 0.8 CSR, trunk 构建) — M1 功能骨架"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+publish = false
+
+[dependencies]
+leptos = { version = "0.8", features = ["csr"] }
+leptos_meta = { version = "0.8" }
+leptos_router = { version = "0.8" }
+console_error_panic_hook = "0.1"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+gloo-net = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+web-sys = { version = "0.3", features = ["File", "FileList", "HtmlInputElement"] }
+
+[dev-dependencies]
+wasm-bindgen-test = "0.3"

@@ -13,9 +13,15 @@ jr-adb = { workspace = true }
 tokio = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [features]
 # MockInjectChannel (无设备全链路测试)
 test-util = []
+
+[dev-dependencies]
+# 自引用以在测试中启用 test-util (cargo 允许 path = ".")
+jr-engine = { path = ".", features = ["test-util"] }
+serde_json = { workspace = true }

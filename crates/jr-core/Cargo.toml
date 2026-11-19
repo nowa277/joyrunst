@@ -9,7 +9,8 @@ lints.workspace = true
 
 [dependencies]
 serde = { workspace = true }
-serde_json = { workspace = true }
+# float_roundtrip: golden fixtures 依赖逐位精确的 f64 解析 (默认解析可差 1 ulp)。
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror = { workspace = true }
 roxmltree = { workspace = true }
 sha2 = { workspace = true }

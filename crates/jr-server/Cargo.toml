@@ -9,6 +9,7 @@ lints.workspace = true
 
 [dependencies]
 jr-core = { workspace = true }
+jr-adb = { workspace = true }
 jr-engine = { workspace = true }
 tokio = { workspace = true }
 axum = { workspace = true }
@@ -17,3 +18,11 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+
+[dev-dependencies]
+# Adb::from_path(/nonexistent) + MockSpawner (无设备全链路)
+jr-adb = { workspace = true }
+jr-engine = { workspace = true, features = ["test-util"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+http = "1"

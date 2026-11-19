@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>runst</title>
+    <!-- Trunk rust 资产: 编译本目录 Cargo 项目为 wasm 并注入引导脚本。
+         data-leptos 为 M1 任务约定保留的标记 (trunk 0.22.2 的 rust 资产
+         只识别 data-bin/data-wasm-opt 等已知属性, 未知 data-* 会被忽略)。 -->
+    <link data-trunk rel="rust" data-leptos />
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: #f5f6f8;
+        font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans SC",
+          sans-serif;
+      }
+      main {
+        max-width: 42rem;
+        padding: 2rem;
+      }
+      h1 {
+        margin: 0 0 0.5rem;
+        font-size: 2rem;
+        letter-spacing: 0.02em;
+      }
+      p {
+        color: #444;
+        line-height: 1.6;
+        margin: 0.5rem 0;
+      }
+      button {
+        margin-top: 1rem;
+        padding: 0.5rem 1.25rem;
+        font-size: 1rem;
+        border: 1px solid #226ad6;
+        border-radius: 0.5rem;
+        background: #226ad6;
+        color: #fff;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #1b57b0;
+      }
+      .ready {
+        margin-top: 1rem;
+        font-weight: 600;
+        color: #1b7f4d;
+      }
+    </style>
+  </head>
+  <body>
+  </body>
+</html>

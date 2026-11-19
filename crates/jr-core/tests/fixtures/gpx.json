@@ -1,0 +1,111 @@
+{
+  "generated_by": "python3 -I /tmp/gen_jr_fixtures.py   # isolated mode; sys.path -> reference/mockrunning/src; imports only ios_location_controller.motion/.gpx pure functions",
+  "ok": [
+    {
+      "name": "trkpt_sample",
+      "input": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<gpx version=\"1.1\" creator=\"ios-location-controller\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n  <trk><name>Sample test route</name><trkseg>\n    <trkpt lat=\"31.230400\" lon=\"121.473700\" />\n    <trkpt lat=\"31.230800\" lon=\"121.474200\" />\n    <trkpt lat=\"31.231200\" lon=\"121.474700\" />\n  </trkseg></trk>\n</gpx>\n",
+      "expected": [
+        [
+          31.2304,
+          121.4737
+        ],
+        [
+          31.2308,
+          121.4742
+        ],
+        [
+          31.2312,
+          121.4747
+        ]
+      ]
+    },
+    {
+      "name": "rtept_fallback",
+      "input": "<gpx><rte><rtept lat=\"1\" lon=\"2\"/><rtept lat=\"1.1\" lon=\"2\"/></rte></gpx>",
+      "expected": [
+        [
+          1.0,
+          2.0
+        ],
+        [
+          1.1,
+          2.0
+        ]
+      ]
+    },
+    {
+      "name": "trkpt_preferred_over_rtept",
+      "input": "<gpx><trk><trkseg><trkpt lat=\"5\" lon=\"6\"/><trkpt lat=\"5.1\" lon=\"6.1\"/></trkseg></trk><rte><rtept lat=\"7\" lon=\"8\"/></rte></gpx>",
+      "expected": [
+        [
+          5.0,
+          6.0
+        ],
+        [
+          5.1,
+          6.1
+        ]
+      ]
+    },
+    {
+      "name": "namespace_prefixed",
+      "input": "<gpx xmlns:g=\"http://www.topografix.com/GPX/1/1\"><g:trk><g:trkseg><g:trkpt lat=\"3.5\" lon=\"4.5\"/><g:trkpt lat=\"3.6\" lon=\"4.6\"/></g:trkseg></g:trk></gpx>",
+      "expected": [
+        [
+          3.5,
+          4.5
+        ],
+        [
+          3.6,
+          4.6
+        ]
+      ]
+    },
+    {
+      "name": "ignores_time_child",
+      "input": "<gpx><trkpt lat=\"1.5\" lon=\"2.5\"><time>2024-01-01T00:00:00Z</time></trkpt><trkpt lat=\"1.6\" lon=\"2.6\"/></gpx>",
+      "expected": [
+        [
+          1.5,
+          2.5
+        ],
+        [
+          1.6,
+          2.6
+        ]
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "name": "empty_gpx",
+      "input": "<gpx/>",
+      "error": "Route must contain 2 to 10000 nodes"
+    },
+    {
+      "name": "doctype_rejected",
+      "input": "<!DOCTYPE x><gpx/>",
+      "error": "XML entities are not supported"
+    },
+    {
+      "name": "doctype_lowercase_rejected",
+      "input": "<!doctype x><gpx/>",
+      "error": "XML entities are not supported"
+    },
+    {
+      "name": "entity_rejected",
+      "input": "<gpx>&amp;<!ENTITY x SYSTEM 'y'></gpx>",
+      "error": "XML entities are not supported"
+    },
+    {
+      "name": "nan_coordinate",
+      "input": "<gpx><trkpt lat=\"nan\" lon=\"0\"/></gpx>",
+      "error": "Route must contain 2 to 10000 nodes"
+    },
+    {
+      "name": "zero_points_with_rte_wrapper",
+      "input": "<gpx><trk></trk></gpx>",
+      "error": "Route must contain 2 to 10000 nodes"
+    }
+  ]
+}

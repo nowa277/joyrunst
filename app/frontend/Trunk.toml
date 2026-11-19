@@ -1,0 +1,10 @@
+# Trunk 配置 (app/frontend) — 由 app/src-tauri 的 beforeDevCommand/beforeBuildCommand
+# 以 cwd=../frontend 调用; serve 端口与 tauri.conf.json 的 build.devUrl 对齐 (1420)。
+
+[build]
+target = "index.html"
+dist = "dist"
+
+[serve]
+port = 1420
+open = false

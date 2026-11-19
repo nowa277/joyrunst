@@ -1,0 +1,298 @@
+{
+  "generated_by": "python3 -I /tmp/gen_jr_fixtures.py   # isolated mode; sys.path -> reference/mockrunning/src; imports only ios_location_controller.motion/.gpx pure functions",
+  "parse_ok": [
+    {
+      "input": {},
+      "expected": {
+        "speed_kmh": 5.0,
+        "interval": 1.0,
+        "speed_variation_pct": 10.0,
+        "lateral_variation_m": 1.0,
+        "variation_period": 12.0,
+        "loop": false,
+        "random_seed": 42
+      }
+    },
+    {
+      "input": {
+        "speed_kmh": 8
+      },
+      "expected": {
+        "speed_kmh": 8.0,
+        "interval": 1.0,
+        "speed_variation_pct": 10.0,
+        "lateral_variation_m": 1.0,
+        "variation_period": 12.0,
+        "loop": false,
+        "random_seed": 42
+      }
+    },
+    {
+      "input": {
+        "loop": true,
+        "random_seed": 7
+      },
+      "expected": {
+        "speed_kmh": 5.0,
+        "interval": 1.0,
+        "speed_variation_pct": 10.0,
+        "lateral_variation_m": 1.0,
+        "variation_period": 12.0,
+        "loop": true,
+        "random_seed": 7
+      }
+    },
+    {
+      "input": {
+        "speed_kmh": 300,
+        "interval": 10,
+        "speed_variation_pct": 80,
+        "lateral_variation_m": 20,
+        "variation_period": 120,
+        "loop": true,
+        "random_seed": 2147483647
+      },
+      "expected": {
+        "speed_kmh": 300.0,
+        "interval": 10.0,
+        "speed_variation_pct": 80.0,
+        "lateral_variation_m": 20.0,
+        "variation_period": 120.0,
+        "loop": true,
+        "random_seed": 2147483647
+      }
+    },
+    {
+      "input": {
+        "speed_kmh": 5.5,
+        "interval": 0.5
+      },
+      "expected": {
+        "speed_kmh": 5.5,
+        "interval": 0.5,
+        "speed_variation_pct": 10.0,
+        "lateral_variation_m": 1.0,
+        "variation_period": 12.0,
+        "loop": false,
+        "random_seed": 42
+      }
+    },
+    {
+      "input": {
+        "speed_variation_pct": 0,
+        "lateral_variation_m": 0
+      },
+      "expected": {
+        "speed_kmh": 5.0,
+        "interval": 1.0,
+        "speed_variation_pct": 0.0,
+        "lateral_variation_m": 0.0,
+        "variation_period": 12.0,
+        "loop": false,
+        "random_seed": 42
+      }
+    }
+  ],
+  "parse_errors": [
+    {
+      "input": {
+        "speed_kmh": 0
+      },
+      "error": "speed_kmh must be within 0.1..300"
+    },
+    {
+      "input": {
+        "interval": 10.5
+      },
+      "error": "interval must be within 0.1..10"
+    },
+    {
+      "input": {
+        "lateral_variation_m": -1
+      },
+      "error": "lateral_variation_m must be within 0..20"
+    },
+    {
+      "input": {
+        "speed_variation_pct": 81
+      },
+      "error": "speed_variation_pct must be within 0..80"
+    },
+    {
+      "input": {
+        "loop": "false"
+      },
+      "error": "loop must be boolean"
+    },
+    {
+      "input": {
+        "random_seed": 1.2
+      },
+      "error": "random_seed must be an integer in 0..2147483647"
+    },
+    {
+      "input": {
+        "extra": 1
+      },
+      "error": "Unknown settings"
+    },
+    {
+      "input": {
+        "random_seed": -1
+      },
+      "error": "random_seed must be an integer in 0..2147483647"
+    },
+    {
+      "input": {
+        "random_seed": 2147483648
+      },
+      "error": "random_seed must be an integer in 0..2147483647"
+    },
+    {
+      "input": {
+        "variation_period": 1.9
+      },
+      "error": "variation_period must be within 2..120"
+    },
+    {
+      "input": {
+        "speed_kmh": 300.1
+      },
+      "error": "speed_kmh must be within 0.1..300"
+    },
+    {
+      "input": {
+        "loop": 1
+      },
+      "error": "loop must be boolean"
+    },
+    {
+      "input": {
+        "interval": "fast"
+      },
+      "error": "could not convert string to float: 'fast'"
+    }
+  ],
+  "routes_ok": [
+    {
+      "input": [
+        {
+          "lat": 31.2304,
+          "lng": 121.4737
+        },
+        {
+          "lat": 31.2308,
+          "lng": 121.4742
+        }
+      ],
+      "expected": [
+        [
+          31.2304,
+          121.4737
+        ],
+        [
+          31.2308,
+          121.4742
+        ]
+      ]
+    },
+    {
+      "input": [
+        {
+          "lat": 0,
+          "lng": 0
+        },
+        {
+          "lat": 0,
+          "lng": 0.02
+        }
+      ],
+      "expected": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.02
+        ]
+      ]
+    },
+    {
+      "input": [
+        {
+          "lat": -85,
+          "lng": -180
+        },
+        {
+          "lat": 85,
+          "lng": 180
+        }
+      ],
+      "expected": [
+        [
+          -85.0,
+          -180.0
+        ],
+        [
+          85.0,
+          180.0
+        ]
+      ]
+    }
+  ],
+  "routes_errors": [
+    {
+      "input": [],
+      "error": "Route must contain 2 to 10000 nodes"
+    },
+    {
+      "input": [
+        {
+          "lat": 31.2304,
+          "lng": 121.4737
+        }
+      ],
+      "error": "Route must contain 2 to 10000 nodes"
+    },
+    {
+      "input": [
+        {
+          "lat": 31.2304,
+          "lng": 121.4737
+        },
+        {
+          "lat": 31.2304,
+          "lng": 121.4737
+        }
+      ],
+      "error": "Route must have a non-zero length"
+    },
+    {
+      "input": [
+        {
+          "lat": 91,
+          "lng": 0
+        },
+        {
+          "lat": 31.2308,
+          "lng": 121.4742
+        }
+      ],
+      "error": "Coordinates out of range (latitude -85..85, longitude -180..180)"
+    },
+    {
+      "input": [
+        {
+          "lat": 0,
+          "lng": 180.1
+        },
+        {
+          "lat": 31.2308,
+          "lng": 121.4742
+        }
+      ],
+      "error": "Coordinates out of range (latitude -85..85, longitude -180..180)"
+    }
+  ]
+}
