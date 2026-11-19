@@ -286,6 +286,9 @@ impl DeviceActor {
     /// 启动 actor。`state_path` 提供 RS session 文件兼容持久化
     /// (`~/.runst/session.json`, 格式与 RS `~/.ios-location-controller/session-*.json`
     /// 一致, 可互相种子)。
+    ///
+    /// # Panics
+    /// 必须在 tokio runtime 上下文中调用 (内部 `tokio::spawn` 与发现任务)。
     #[must_use]
     pub fn spawn(
         spawner: Arc<dyn crate::ChannelSpawner>,
