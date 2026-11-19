@@ -127,11 +127,14 @@ impl InjectChannel for MockChannel {
     }
 
     async fn arm(&mut self) -> Result<(), EngineError> {
-        self.probe
-            .state
-            .lock()
-            .expect("mock state lock poisoned")
-            .feed = 1;
+        // 镜像真实语义: 仅 settings 通道有 feed 开关 (testprovider arm 为无操作)
+        if self.mode == ChannelMode::Settings {
+            self.probe
+                .state
+                .lock()
+                .expect("mock state lock poisoned")
+                .feed = 1;
+        }
         Ok(())
     }
 

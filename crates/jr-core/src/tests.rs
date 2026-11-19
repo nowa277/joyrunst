@@ -6,7 +6,6 @@ use super::*;
 /// Python `random.Random(seed).random()` / `getrandbits(32)` 参考值
 /// (`python3 -I` 采集, golden fixtures 同源)。
 mod pyrandom {
-    use super::*;
     use crate::pyrandom::PyRandom;
 
     #[test]
@@ -29,7 +28,11 @@ mod pyrandom {
             assert_eq!(raw.genrand_u32(), value, "seed 42 genrand_u32");
         }
         // 已消耗 5 次 random() 后继续取原始输出, 与 Python 逐位一致。
-        assert_eq!(rng.genrand_u32(), 2906402157, "seed 42 genrand_u32 after 5 random()");
+        assert_eq!(
+            rng.genrand_u32(),
+            2906402157,
+            "seed 42 genrand_u32 after 5 random()"
+        );
     }
 
     #[test]
@@ -58,7 +61,11 @@ mod pyrandom {
             assert_eq!(rng.random(), value, "lateral:42 random()");
         }
         let mut other = PyRandom::from_str_seed("lateral:2147483647");
-        assert_eq!(other.random(), 0.1460267757413759, "lateral:2^31-1 random()");
+        assert_eq!(
+            other.random(),
+            0.1460267757413759,
+            "lateral:2^31-1 random()"
+        );
     }
 
     #[test]
@@ -66,7 +73,10 @@ mod pyrandom {
         let mut rng = PyRandom::new(12345);
         for _ in 0..1000 {
             let value = rng.random();
-            assert!((0.0..1.0).contains(&value), "random() out of [0,1): {value}");
+            assert!(
+                (0.0..1.0).contains(&value),
+                "random() out of [0,1): {value}"
+            );
         }
     }
 }
@@ -76,8 +86,14 @@ mod math {
     use super::*;
 
     const ROUTE_A: [Point; 2] = [
-        Point { latitude: 31.2304, longitude: 121.4737 },
-        Point { latitude: 31.2308, longitude: 121.4742 },
+        Point {
+            latitude: 31.2304,
+            longitude: 121.4737,
+        },
+        Point {
+            latitude: 31.2308,
+            longitude: 121.4742,
+        },
     ];
 
     #[test]
@@ -88,14 +104,23 @@ mod math {
     #[test]
     fn distance_known_values_match_python() {
         // 1 经度 @ 赤道 ≈ 111194.92664455874 m (Python distance_meters)。
-        assert_eq!(distance_meters(Point::new(0.0, 0.0), Point::new(0.0, 1.0)), 111_194.926_644_558_74);
-        assert_eq!(distance_meters(ROUTE_A[0], ROUTE_A[1]), 65.103_053_005_741_6);
+        assert_eq!(
+            distance_meters(Point::new(0.0, 0.0), Point::new(0.0, 1.0)),
+            111_194.926_644_558_74
+        );
+        assert_eq!(
+            distance_meters(ROUTE_A[0], ROUTE_A[1]),
+            65.103_053_005_741_6
+        );
     }
 
     #[test]
     fn distance_clamps_haversine_at_antipode() {
         // sin²(π/2) = 1 → asin(min(1, 1)) = π/2 → 2·R·π/2 (gpx.py:26 的 min 钳制)。
-        assert_eq!(distance_meters(Point::new(0.0, 0.0), Point::new(0.0, 180.0)), 20_015_086.796_020_57);
+        assert_eq!(
+            distance_meters(Point::new(0.0, 0.0), Point::new(0.0, 180.0)),
+            20_015_086.796_020_57
+        );
     }
 
     #[test]
@@ -127,10 +152,26 @@ mod math {
     fn bearing_cardinal_directions_match_python() {
         let origin = Point::new(0.0, 0.0);
         assert_eq!(bearing_radians(origin, Point::new(1.0, 0.0)), 0.0, "北");
-        assert_eq!(bearing_radians(origin, Point::new(0.0, 1.0)), std::f64::consts::FRAC_PI_2, "东");
-        assert_eq!(bearing_radians(origin, Point::new(0.0, -1.0)), -std::f64::consts::FRAC_PI_2, "西");
-        assert_eq!(bearing_radians(origin, Point::new(-1.0, 0.0)), std::f64::consts::PI, "南");
-        assert_eq!(bearing_radians(Point::new(1.0, 2.0), Point::new(1.0, 2.0)), 0.0, "同点 atan2(0,0)");
+        assert_eq!(
+            bearing_radians(origin, Point::new(0.0, 1.0)),
+            std::f64::consts::FRAC_PI_2,
+            "东"
+        );
+        assert_eq!(
+            bearing_radians(origin, Point::new(0.0, -1.0)),
+            -std::f64::consts::FRAC_PI_2,
+            "西"
+        );
+        assert_eq!(
+            bearing_radians(origin, Point::new(-1.0, 0.0)),
+            std::f64::consts::PI,
+            "南"
+        );
+        assert_eq!(
+            bearing_radians(Point::new(1.0, 2.0), Point::new(1.0, 2.0)),
+            0.0,
+            "同点 atan2(0,0)"
+        );
     }
 }
 
@@ -139,8 +180,14 @@ mod routes {
     use super::*;
 
     const ROUTE_A: [Point; 2] = [
-        Point { latitude: 31.2304, longitude: 121.4737 },
-        Point { latitude: 31.2308, longitude: 121.4742 },
+        Point {
+            latitude: 31.2304,
+            longitude: 121.4737,
+        },
+        Point {
+            latitude: 31.2308,
+            longitude: 121.4742,
+        },
     ];
 
     #[test]
@@ -154,7 +201,10 @@ mod routes {
 
     #[test]
     fn zero_length_route_rejected() {
-        assert_eq!(route_points(&[ROUTE_A[0], ROUTE_A[0]]), Err(RouteError::ZeroLength));
+        assert_eq!(
+            route_points(&[ROUTE_A[0], ROUTE_A[0]]),
+            Err(RouteError::ZeroLength)
+        );
     }
 
     #[test]
@@ -228,47 +278,63 @@ mod settings {
 
     #[test]
     fn validate_rejects_out_of_range_and_non_finite() {
-        let cases = [
-            (0.09, "speed_kmh must be within 0.1..300"),
-            (300.1, "speed_kmh must be within 0.1..300"),
-            (10.1, "interval must be within 0.1..10"),
-            (80.1, "speed_variation_pct must be within 0..80"),
-            (20.1, "lateral_variation_m must be within 0..20"),
-            (1.9, "variation_period must be within 2..120"),
-            (120.1, "variation_period must be within 2..120"),
+        // (字段, 值, 期望消息) — 文本与 motion.py:42 的 f"{key} must be within {low}..{high}" 一致。
+        let cases: [(&str, f64, &str); 9] = [
+            ("speed_kmh", 0.09, "speed_kmh must be within 0.1..300"),
+            ("speed_kmh", 300.1, "speed_kmh must be within 0.1..300"),
+            ("interval", 10.1, "interval must be within 0.1..10"),
+            (
+                "speed_variation_pct",
+                80.1,
+                "speed_variation_pct must be within 0..80",
+            ),
+            (
+                "lateral_variation_m",
+                20.1,
+                "lateral_variation_m must be within 0..20",
+            ),
+            (
+                "variation_period",
+                1.9,
+                "variation_period must be within 2..120",
+            ),
+            (
+                "variation_period",
+                120.1,
+                "variation_period must be within 2..120",
+            ),
+            ("interval", f64::NAN, "interval must be within 0.1..10"),
+            (
+                "speed_kmh",
+                f64::INFINITY,
+                "speed_kmh must be within 0.1..300",
+            ),
         ];
-        for (value, message) in cases {
+        for (field, value, message) in cases {
             let mut settings = Settings::default();
-            // 用 variation_period 承载任意数值, 避免逐字段重复构造。
-            settings.variation_period = value;
-            settings.speed_variation_pct = value;
-            settings.lateral_variation_m = value;
-            settings.interval = value;
-            settings.speed_kmh = value;
+            match field {
+                "speed_kmh" => settings.speed_kmh = value,
+                "interval" => settings.interval = value,
+                "speed_variation_pct" => settings.speed_variation_pct = value,
+                "lateral_variation_m" => settings.lateral_variation_m = value,
+                _ => settings.variation_period = value,
+            }
             let error = settings.validate().unwrap_err();
-            assert_eq!(error.to_string(), message, "value {value}");
+            assert_eq!(error.to_string(), message, "field {field} = {value}");
         }
-        let mut nan = Settings::default();
-        nan.interval = f64::NAN;
-        assert_eq!(
-            nan.validate(),
-            Err(SettingsError::Invalid("interval must be within 0.1..10".into()))
-        );
-        let mut inf = Settings::default();
-        inf.speed_kmh = f64::INFINITY;
-        assert_eq!(
-            inf.validate(),
-            Err(SettingsError::Invalid("speed_kmh must be within 0.1..300".into()))
-        );
     }
 
     #[test]
     fn validate_seed_range() {
-        let mut negative = Settings::default();
-        negative.random_seed = -1;
+        let negative = Settings {
+            random_seed: -1,
+            ..Settings::default()
+        };
         assert_eq!(negative.validate(), Err(SettingsError::SeedNotInt));
-        let mut overflow = Settings::default();
-        overflow.random_seed = 2147483648;
+        let overflow = Settings {
+            random_seed: 2147483648,
+            ..Settings::default()
+        };
         assert_eq!(overflow.validate(), Err(SettingsError::SeedNotInt));
     }
 
@@ -287,7 +353,10 @@ mod settings {
         assert_eq!(full.speed_kmh, 300.0);
         assert!(full.loop_);
         assert_eq!(full.random_seed, 2147483647);
-        assert_eq!(Settings::parse(&serde_json::json!({})), Settings::default());
+        assert_eq!(
+            Settings::parse(&serde_json::json!({})),
+            Ok(Settings::default())
+        );
     }
 
     #[test]
@@ -297,7 +366,10 @@ mod settings {
         let array = serde_json::json!([1, 2]);
         assert_eq!(Settings::parse(&array), Err(SettingsError::UnknownField));
         let loop_string = serde_json::json!({"loop": "false"});
-        assert_eq!(Settings::parse(&loop_string), Err(SettingsError::LoopNotBool));
+        assert_eq!(
+            Settings::parse(&loop_string),
+            Err(SettingsError::LoopNotBool)
+        );
         let loop_int = serde_json::json!({"loop": 1});
         assert_eq!(Settings::parse(&loop_int), Err(SettingsError::LoopNotBool));
         let seed_float = serde_json::json!({"random_seed": 1.2});
@@ -305,12 +377,17 @@ mod settings {
         let seed_bool = serde_json::json!({"random_seed": true});
         assert_eq!(Settings::parse(&seed_bool), Err(SettingsError::SeedNotInt));
         let seed_string = serde_json::json!({"random_seed": "42"});
-        assert_eq!(Settings::parse(&seed_string), Err(SettingsError::SeedNotInt));
+        assert_eq!(
+            Settings::parse(&seed_string),
+            Err(SettingsError::SeedNotInt)
+        );
         // Python float("fast") 的 ValueError 文本被镜像 (motion.py:40 float())。
         let bad_string = serde_json::json!({"interval": "fast"});
         assert_eq!(
             Settings::parse(&bad_string),
-            Err(SettingsError::Invalid("could not convert string to float: 'fast'".into()))
+            Err(SettingsError::Invalid(
+                "could not convert string to float: 'fast'".into()
+            ))
         );
         // 非字符串非数值类型 → 镜像 Python TypeError 文本 (bool 分支为有意差异, 见 PORTING.md)。
         let bool_field = serde_json::json!({"interval": true});
@@ -331,13 +408,18 @@ mod settings {
         let both = serde_json::json!({"loop": "x", "speed_kmh": 999});
         assert_eq!(
             Settings::parse(&both),
-            Err(SettingsError::Invalid("speed_kmh must be within 0.1..300".into()))
+            Err(SettingsError::Invalid(
+                "speed_kmh must be within 0.1..300".into()
+            ))
         );
     }
 
     #[test]
     fn serialize_uses_loop_rename() {
-        let settings = Settings { loop_: true, ..Settings::default() };
+        let settings = Settings {
+            loop_: true,
+            ..Settings::default()
+        };
         let json = serde_json::to_string(&settings).unwrap();
         assert!(json.contains("\"loop\":true"), "renamed key: {json}");
         assert!(!json.contains("loop_"), "no rust field name leaks: {json}");
@@ -348,12 +430,18 @@ mod settings {
 /// 每个测试头部标注原用例名; 断言语义 1:1 (dict → Point/serde_json)。
 mod ported {
     use super::*;
-    use crate::gpx::{parse_gpx, GpxError};
+    use crate::gpx::{GpxError, parse_gpx};
 
     /// ROUTE = [{"lat":31.2304,"lng":121.4737},{"lat":31.2308,"lng":121.4742}] (test_motion.py:7)
     const ROUTE_A: [Point; 2] = [
-        Point { latitude: 31.2304, longitude: 121.4737 },
-        Point { latitude: 31.2308, longitude: 121.4742 },
+        Point {
+            latitude: 31.2304,
+            longitude: 121.4737,
+        },
+        Point {
+            latitude: 31.2308,
+            longitude: 121.4742,
+        },
     ];
 
     /// 移植 test_motion.py:9-11 test_invalid_settings (NaN 用 validate 分支覆盖,
@@ -372,8 +460,10 @@ mod ported {
             assert!(Settings::parse(data).is_err(), "input {data}");
         }
         // {"interval": float('nan')} 分支: NaN 无法经 JSON 表达, 走 validate 直接验证。
-        let mut nan = Settings::default();
-        nan.interval = f64::NAN;
+        let nan = Settings {
+            interval: f64::NAN,
+            ..Settings::default()
+        };
         assert!(nan.validate().is_err());
     }
 
@@ -397,11 +487,18 @@ mod ported {
     fn test_motion_repeatability_and_bounds() {
         let settings = Settings::default();
         let points = route_points(&ROUTE_A).unwrap();
-        let (mut a, mut b) = (Motion::new(&points, &settings), Motion::new(&points, &settings));
+        let (mut a, mut b) = (
+            Motion::new(&points, &settings),
+            Motion::new(&points, &settings),
+        );
         for _ in 0..10 {
             let result = a.advance(0.5, &settings);
             assert_eq!(result, b.advance(0.5, &settings), "两次推进必须逐位一致");
-            assert!((4.5..=5.5).contains(&result.speed_kmh), "speed {}", result.speed_kmh);
+            assert!(
+                (4.5..=5.5).contains(&result.speed_kmh),
+                "speed {}",
+                result.speed_kmh
+            );
         }
         assert_eq!(a.elapsed(), 5.0);
     }
@@ -410,12 +507,19 @@ mod ported {
     #[test]
     fn test_end_and_loop() {
         let points = route_points(&ROUTE_A).unwrap();
-        let settings = Settings { speed_variation_pct: 0.0, lateral_variation_m: 0.0, ..Settings::default() };
+        let settings = Settings {
+            speed_variation_pct: 0.0,
+            lateral_variation_m: 0.0,
+            ..Settings::default()
+        };
         let mut motion = Motion::new(&points, &settings);
         let result = motion.advance(1000.0, &settings);
         assert!(result.done && distance_meters(result.point, *points.last().unwrap()) < 0.001);
         // loop=True 时 done 恒为假, 圈数累计 (Python: Settings(loop=True))。
-        let loop_settings = Settings { loop_: true, ..Settings::default() };
+        let loop_settings = Settings {
+            loop_: true,
+            ..Settings::default()
+        };
         let mut looping = Motion::new(&points, &settings);
         assert!(!looping.advance(1000.0, &loop_settings).done);
         assert!(looping.laps() > 0);
@@ -436,12 +540,18 @@ mod ported {
                 assert!(!result.done);
                 let meters = distance_meters(result.point, Point::new(0.0, result.point.longitude));
                 offsets.push(meters.copysign(result.point.latitude));
-                normalized.push(offsets.last().unwrap() / (std::f64::consts::PI * motion.distance() / motion.total()).sin());
+                normalized.push(
+                    offsets.last().unwrap()
+                        / (std::f64::consts::PI * motion.distance() / motion.total()).sin(),
+                );
             }
             (offsets, normalized)
         };
 
-        let settings = Settings { lateral_variation_m: 2.0, ..Settings::default() };
+        let settings = Settings {
+            lateral_variation_m: 2.0,
+            ..Settings::default()
+        };
         let (offsets, normalized) = sample(&settings);
         assert!(-2.0 <= offsets.iter().cloned().fold(f64::INFINITY, f64::min));
         assert!(offsets.iter().cloned().fold(f64::NEG_INFINITY, f64::max) <= 2.0);
@@ -449,15 +559,25 @@ mod ported {
         assert!(offsets.iter().any(|o| *o > 0.0), "max {offsets:?}");
         let period = settings.variation_period as usize;
         assert!(
-            normalized.iter().zip(&normalized[period..]).any(|(a, b)| (a - b).abs() > 0.1),
+            normalized
+                .iter()
+                .zip(&normalized[period..])
+                .any(|(a, b)| (a - b).abs() > 0.1),
             "横向噪声不随 variation_period 严格重复"
         );
         let (repeat, _) = sample(&settings);
         assert_eq!(repeat, offsets, "同参数重放逐位一致");
-        let seed43 = Settings { lateral_variation_m: 2.0, random_seed: 43, ..Settings::default() };
+        let seed43 = Settings {
+            lateral_variation_m: 2.0,
+            random_seed: 43,
+            ..Settings::default()
+        };
         let (different, _) = sample(&seed43);
         assert_ne!(different, offsets, "种子不同噪声不同");
-        let none = Settings { lateral_variation_m: 0.0, ..Settings::default() };
+        let none = Settings {
+            lateral_variation_m: 0.0,
+            ..Settings::default()
+        };
         let (flat, _) = sample(&none);
         assert!(flat.iter().all(|o| *o == 0.0), "lateral=0 时偏移恒为 0");
     }
@@ -465,7 +585,11 @@ mod ported {
     /// 移植 test_motion.py:61-68 test_lateral_motion_keeps_route_nodes。
     #[test]
     fn test_lateral_motion_keeps_route_nodes() {
-        let points = [Point::new(0.0, 0.0), Point::new(0.0, 0.01), Point::new(0.0, 0.02)];
+        let points = [
+            Point::new(0.0, 0.0),
+            Point::new(0.0, 0.01),
+            Point::new(0.0, 0.02),
+        ];
         let settings = Settings {
             speed_kmh: 3.6,
             speed_variation_pct: 0.0,
@@ -476,23 +600,36 @@ mod ported {
         // motion.lengths[i] 等价于 distance_meters(points[i], points[i+1])。
         let first = distance_meters(points[0], points[1]);
         let result = motion.advance(first, &settings);
-        assert!(distance_meters(result.point, points[1]) < 1e-6, "首个节点不偏移");
+        assert!(
+            distance_meters(result.point, points[1]) < 1e-6,
+            "首个节点不偏移"
+        );
         let second = distance_meters(points[1], points[2]);
         let result = motion.advance(second, &settings);
         assert!(result.done);
-        assert!(distance_meters(result.point, points[2]) < 1e-6, "终点不偏移");
+        assert!(
+            distance_meters(result.point, points[2]) < 1e-6,
+            "终点不偏移"
+        );
     }
 
     /// 移植 test_motion.py:71-74 test_gpx_validation。
     #[test]
     fn test_gpx_validation() {
-        let rtept = "<gpx><rte><rtept lat=\"1\" lon=\"2\"/><rtept lat=\"1.1\" lon=\"2\"/></rte></gpx>";
+        let rtept =
+            "<gpx><rte><rtept lat=\"1\" lon=\"2\"/><rtept lat=\"1.1\" lon=\"2\"/></rte></gpx>";
         let points = parse_gpx(rtept).unwrap();
         assert_eq!(points.len(), 2);
         // '<gpx/>': 无点 → route_points 报 NodeCount (web.py:28)。
-        assert!(matches!(parse_gpx("<gpx/>"), Err(GpxError::Route(RouteError::NodeCount))));
+        assert!(matches!(
+            parse_gpx("<gpx/>"),
+            Err(GpxError::Route(RouteError::NodeCount))
+        ));
         // '<!DOCTYPE x><gpx/>': 大小写不敏感的实体拒绝。
-        assert!(matches!(parse_gpx("<!DOCTYPE x><gpx/>"), Err(GpxError::EntityRejected)));
+        assert!(matches!(
+            parse_gpx("<!DOCTYPE x><gpx/>"),
+            Err(GpxError::EntityRejected)
+        ));
         // '<gpx><trkpt lat="nan" lon="0"/></gpx>': 单点 → NodeCount (Python ValueError)。
         assert!(matches!(
             parse_gpx("<gpx><trkpt lat=\"nan\" lon=\"0\"/></gpx>"),

@@ -236,9 +236,9 @@ pub async fn connect(
     if help.has_test_provider {
         testprovider_connect(adb, udid, options, help).await
     } else {
-        let mut channel = settings_connect(adb, udid, options).await?;
-        channel.arm().await?;
-        Ok(Box::new(channel))
+        // arm 不在这里调用: `jrgps_feed` 的时机由状态机统一掌控 (connect 成功后调
+        // arm, 与 start 的 re-arm 同一入口 — 结构性修复 pitfalls #R7)
+        Ok(Box::new(settings_connect(adb, udid, options).await?))
     }
 }
 
@@ -354,7 +354,7 @@ fn parse_mock_mode(text: &str) -> Option<String> {
         let Some(rest) = rest.strip_prefix(':') else {
             continue;
         };
-        let value = rest.trim().split_whitespace().next()?;
+        let value = rest.split_whitespace().next()?;
         let value = value.to_lowercase();
         if VALUES.contains(&value.as_str()) {
             return Some(value);

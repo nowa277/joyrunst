@@ -455,7 +455,10 @@ impl Machine {
             )
             .await;
             match spawned {
-                Ok(Ok(device)) => {
+                Ok(Ok(mut device)) => {
+                    // feed 衍生不变量: connect 成功即 arm (settings 通道写 jrgps_feed=1,
+                    // 对应 RS _connect_via_app; testprovider 通道为无操作)
+                    device.arm().await?;
                     self.device = Some(device);
                     self.udid = Some(serial);
                 }

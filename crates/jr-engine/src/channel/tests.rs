@@ -25,8 +25,14 @@ fn mock_mode_parsing() {
         parse_mock_mode("    MOCK_LOCATION: allow\n    android:mock_location: allow").as_deref(),
         Some("allow")
     );
-    assert_eq!(parse_mock_mode("  mock_location: ignore").as_deref(), Some("ignore"));
-    assert_eq!(parse_mock_mode("mock_location: deny").as_deref(), Some("deny"));
+    assert_eq!(
+        parse_mock_mode("  mock_location: ignore").as_deref(),
+        Some("ignore")
+    );
+    assert_eq!(
+        parse_mock_mode("mock_location: deny").as_deref(),
+        Some("deny")
+    );
     assert_eq!(parse_mock_mode("No operations exist"), None);
     assert_eq!(parse_mock_mode(""), None);
     assert_eq!(parse_mock_mode("mock_location: bogus"), None);
@@ -77,7 +83,11 @@ async fn settings_channel_writes_exact_jrpos_format() {
     // 用假 adb 脚本验证 settings 通道的 put jrpos 参数字节
     // (jr-adb::Adb::from_path 由 Wave 1 ② 提供)
     let script = std::env::temp_dir().join(format!("jr-eng-chan-{}.sh", std::process::id()));
-    std::fs::write(&script, "#!/bin/sh\nexit 0\n").expect("write fake adb");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\necho package:com.joyrunworld.app\nexit 0\n",
+    )
+    .expect("write fake adb");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

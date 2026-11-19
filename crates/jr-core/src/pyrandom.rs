@@ -36,7 +36,10 @@ impl PyRandom {
     #[must_use]
     pub fn new(seed: u32) -> Self {
         // CPython random_seed: |int| 分解为 little-endian 32 位字, < 2^32 时恰为 [seed]。
-        let mut rng = Self { mt: [0; N], index: 0 };
+        let mut rng = Self {
+            mt: [0; N],
+            index: 0,
+        };
         rng.init_by_array(&[seed]);
         rng
     }
@@ -56,10 +59,15 @@ impl PyRandom {
             little_endian.push(0);
         }
         let words: Vec<u32> = little_endian
-            .chunks_exact(4)
-            .map(|chunk| u32::from_le_bytes(chunk.try_into().expect("chunk is 4 bytes")))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|chunk| u32::from_le_bytes(*chunk))
             .collect();
-        let mut rng = Self { mt: [0; N], index: 0 };
+        let mut rng = Self {
+            mt: [0; N],
+            index: 0,
+        };
         rng.init_by_array(&words);
         rng
     }

@@ -21,7 +21,10 @@ pub struct Point {
 impl Point {
     /// 构造点 (不做范围校验; 范围校验只发生在 [`route_points`] 与注入边界)。
     pub fn new(latitude: f64, longitude: f64) -> Self {
-        Self { latitude, longitude }
+        Self {
+            latitude,
+            longitude,
+        }
     }
 }
 
@@ -38,8 +41,8 @@ pub fn distance_meters(a: Point, b: Point) -> f64 {
     // 乘法结合顺序与 gpx.py:25 逐项一致, 保证浮点结果逐位一致。
     let sin_dlat_half = (dlat / 2.0).sin();
     let sin_dlon_half = (dlon / 2.0).sin();
-    let hav = sin_dlat_half * sin_dlat_half
-        + lat1.cos() * lat2.cos() * (sin_dlon_half * sin_dlon_half);
+    let hav =
+        sin_dlat_half * sin_dlat_half + lat1.cos() * lat2.cos() * (sin_dlon_half * sin_dlon_half);
     2.0 * EARTH_RADIUS_M * hav.sqrt().min(1.0).asin()
 }
 
@@ -73,8 +76,7 @@ pub fn bearing_radians(a: Point, b: Point) -> f64 {
     let lat1 = a.latitude.to_radians();
     let lat2 = b.latitude.to_radians();
     let dlon = (b.longitude - a.longitude).to_radians();
-    (dlon.sin() * lat2.cos())
-        .atan2(lat1.cos() * lat2.sin() - lat1.sin() * lat2.cos() * dlon.cos())
+    (dlon.sin() * lat2.cos()).atan2(lat1.cos() * lat2.sin() - lat1.sin() * lat2.cos() * dlon.cos())
 }
 
 /// 路线校验错误 — 消息文本与 RS 对齐 (前端显示原文)。
@@ -107,7 +109,10 @@ pub fn route_points(items: &[Point]) -> Result<Vec<Point>, RouteError> {
             return Err(RouteError::CoordinateRange);
         }
     }
-    let total: f64 = items.windows(2).map(|pair| distance_meters(pair[0], pair[1])).sum();
+    let total: f64 = items
+        .windows(2)
+        .map(|pair| distance_meters(pair[0], pair[1]))
+        .sum();
     if total < 0.1 {
         return Err(RouteError::ZeroLength);
     }
@@ -162,7 +167,9 @@ impl Settings {
         ] {
             if !value.is_finite() || !(low..=high).contains(&value) {
                 // Rust f64 Display 与 Python str(float) 同为最短表示 (300.0 → "300")。
-                return Err(SettingsError::Invalid(format!("{name} must be within {low}..{high}")));
+                return Err(SettingsError::Invalid(format!(
+                    "{name} must be within {low}..{high}"
+                )));
             }
         }
         if !(0..=2147483647).contains(&self.random_seed) {
@@ -230,7 +237,7 @@ fn json_f64(
                 Err(_) => {
                     return Err(SettingsError::Invalid(format!(
                         "could not convert string to float: '{text}'"
-                    )))
+                    )));
                 }
             }
         }
@@ -238,11 +245,13 @@ fn json_f64(
             return Err(SettingsError::Invalid(format!(
                 "float() argument must be a string or a real number, not '{}'",
                 python_type_name(other)
-            )))
+            )));
         }
     };
     if !value.is_finite() || !(low..=high).contains(&value) {
-        return Err(SettingsError::Invalid(format!("{key} must be within {low}..{high}")));
+        return Err(SettingsError::Invalid(format!(
+            "{key} must be within {low}..{high}"
+        )));
     }
     Ok(value)
 }
@@ -260,9 +269,7 @@ fn python_type_name(value: &serde_json::Value) -> &'static str {
 }
 
 /// 提取 loop 字段: 缺省回落 false, 非 bool 报 `LoopNotBool` (motion.py:44-45)。
-fn json_loop(
-    object: &serde_json::Map<String, serde_json::Value>,
-) -> Result<bool, SettingsError> {
+fn json_loop(object: &serde_json::Map<String, serde_json::Value>) -> Result<bool, SettingsError> {
     match object.get("loop") {
         Some(serde_json::Value::Bool(value)) => Ok(*value),
         Some(_) => Err(SettingsError::LoopNotBool),
@@ -271,15 +278,15 @@ fn json_loop(
 }
 
 /// 提取 random_seed 字段: 缺省回落 42, 非 JSON 整数或越界报 `SeedNotInt` (motion.py:46-48)。
-fn json_seed(
-    object: &serde_json::Map<String, serde_json::Value>,
-) -> Result<i64, SettingsError> {
+fn json_seed(object: &serde_json::Map<String, serde_json::Value>) -> Result<i64, SettingsError> {
     let Some(raw) = object.get("random_seed") else {
         return Ok(42);
     };
     let in_range = match raw {
         serde_json::Value::Number(number) => {
-            number.as_i64().is_some_and(|seed| (0..=2147483647).contains(&seed))
+            number
+                .as_i64()
+                .is_some_and(|seed| (0..=2147483647).contains(&seed))
                 || number.as_u64().is_some_and(|seed| seed <= 2147483647)
         }
         _ => false,
@@ -329,7 +336,13 @@ impl LateralNoise {
         let end = 0.35 + (0.9 - 0.35) * rng.random();
         let left = 0.0;
         let right = -1.0 + (1.0 - -1.0) * rng.random();
-        Self { rng, start, end, left, right }
+        Self {
+            rng,
+            start,
+            end,
+            left,
+            right,
+        }
     }
 
     /// motion.py:59-67。
@@ -365,8 +378,10 @@ impl Motion {
     #[must_use]
     pub fn new(points: &[Point], settings: &Settings) -> Self {
         let points = points.to_vec();
-        let lengths: Vec<f64> =
-            points.windows(2).map(|pair| distance_meters(pair[0], pair[1])).collect();
+        let lengths: Vec<f64> = points
+            .windows(2)
+            .map(|pair| distance_meters(pair[0], pair[1]))
+            .collect();
         let total: f64 = lengths.iter().sum();
         let phase = PyRandom::new(settings.random_seed as u32).random() * TAU;
         let lateral = LateralNoise::new(settings.random_seed);
@@ -413,12 +428,20 @@ impl Motion {
                     let bearing = bearing_radians(a, b);
                     point = offset_point(point, -bearing.sin() * sway, bearing.cos() * sway);
                 }
-                return Step { point, speed_kmh: speed, done };
+                return Step {
+                    point,
+                    speed_kmh: speed,
+                    done,
+                };
             }
             remaining -= *length;
         }
         Step {
-            point: self.points.last().copied().expect("route has at least 2 points"),
+            point: self
+                .points
+                .last()
+                .copied()
+                .expect("route has at least 2 points"),
             speed_kmh: speed,
             done,
         }
@@ -450,7 +473,7 @@ impl Motion {
 }
 
 /// GPX 解析入口与错误定义在 [`gpx`] 模块。
-pub use gpx::{parse_gpx, GpxError};
+pub use gpx::{GpxError, parse_gpx};
 
 #[cfg(test)]
 mod tests;

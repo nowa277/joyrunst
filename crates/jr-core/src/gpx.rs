@@ -1,6 +1,6 @@
 //! GPX 解析 — 对照 `reference/mockrunning/src/ios_location_controller/web.py:18-29`。
 
-use crate::{route_points, Point};
+use crate::{Point, route_points};
 
 /// GPX 解析错误 — 文本与 RS 对齐。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -38,8 +38,8 @@ pub fn parse_gpx(text: &str) -> Result<Vec<Point>, GpxError> {
     if upper.contains("<!DOCTYPE") || upper.contains("<!ENTITY") {
         return Err(GpxError::EntityRejected);
     }
-    let document = roxmltree::Document::parse(text)
-        .map_err(|error| GpxError::Xml(error.to_string()))?;
+    let document =
+        roxmltree::Document::parse(text).map_err(|error| GpxError::Xml(error.to_string()))?;
     let mut track = Vec::new();
     let mut route = Vec::new();
     for node in document.root().descendants() {
@@ -69,16 +69,14 @@ fn point_of(node: roxmltree::Node<'_, '_>, tag: &str) -> Result<Point, GpxError>
 }
 
 /// 读取单个坐标属性; 缺失属性按 Python `KeyError` 语义报 `Xml` 错。
-fn coordinate(
-    node: roxmltree::Node<'_, '_>,
-    tag: &str,
-    attribute: &str,
-) -> Result<f64, GpxError> {
+fn coordinate(node: roxmltree::Node<'_, '_>, tag: &str, attribute: &str) -> Result<f64, GpxError> {
     let Some(raw) = node.attribute(attribute) else {
-        return Err(GpxError::Xml(format!("{tag} is missing a {attribute} attribute")));
+        return Err(GpxError::Xml(format!(
+            "{tag} is missing a {attribute} attribute"
+        )));
     };
     // Python float() 剥离首尾空白; 错误文本镜像 `float(str)` 的 ValueError (单引号 repr)。
-    raw.trim().parse::<f64>().map_err(|_| {
-        GpxError::Xml(format!("could not convert string to float: '{raw}'"))
-    })
+    raw.trim()
+        .parse::<f64>()
+        .map_err(|_| GpxError::Xml(format!("could not convert string to float: '{raw}'")))
 }
