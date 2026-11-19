@@ -47,25 +47,27 @@ pub fn run() {
                 jr_adb::Adb::detect()
                     .expect("adb not found: 安装 platform-tools 或设置 RUNST_ADB 指向可执行文件"),
             );
-            let discovery = jr_engine::Discovery::spawn(Arc::clone(&adb));
-            let spawner: Arc<dyn jr_engine::ChannelSpawner> = Arc::new(jr_engine::RealSpawner);
-            let handle = jr_engine::DeviceActor::spawn(
-                spawner,
-                Arc::clone(&adb),
-                discovery,
-                Some(state_path()),
-            );
+            let port = JR_SERVER_PORT;
+            let path = state_path();
             tauri::async_runtime::spawn(async move {
-                match jr_server::serve(handle, JR_SERVER_PORT).await {
-                    Ok(()) => tracing::info!(port = JR_SERVER_PORT, "jr-server 已退出"),
+                // DeviceActor::spawn / Discovery::spawn 内部是 tokio::spawn,
+                // 必须 run 在 tokio 运行时上下文里 — tauri::async_runtime::spawn
+                // 的闭包即运行在 Tauri 托管的 tokio 运行时内 (setup 主线程不在)。
+                let discovery = jr_engine::Discovery::spawn(Arc::clone(&adb));
+                let spawner: Arc<dyn jr_engine::ChannelSpawner> =
+                    Arc::new(jr_engine::RealSpawner);
+                let handle =
+                    jr_engine::DeviceActor::spawn(spawner, Arc::clone(&adb), discovery, Some(path));
+                tracing::info!(port, "jr-server 已随桌面壳启动");
+                match jr_server::serve(handle, port).await {
+                    Ok(()) => tracing::info!(port, "jr-server 已退出"),
                     Err(err) => tracing::error!(
                         error = %err,
-                        port = JR_SERVER_PORT,
+                        port,
                         "jr-server 启动失败, 桌面端 API 不可用"
                     ),
                 }
             });
-            tracing::info!(port = JR_SERVER_PORT, "jr-server 已随桌面壳启动");
             Ok(())
         })
         .run(tauri::generate_context!())
