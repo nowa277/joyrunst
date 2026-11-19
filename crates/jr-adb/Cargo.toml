@@ -1,0 +1,13 @@
+[package]
+name = "jr-adb"
+description = "adb 子进程封装: 参数列表调用/超时/健康检查/错误分类 (统一 RS 与 WebUI 两套标准)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+lints.workspace = true
+
+[dependencies]
+tokio = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }

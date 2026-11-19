@@ -1,0 +1,21 @@
+[package]
+name = "app"
+description = "Tauri 2 桌面壳: 托盘窗口 + 启动 jr-server (127.0.0.1:8820)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+lints.workspace = true
+
+[build-dependencies]
+tauri-build = { workspace = true }
+
+[dependencies]
+tauri = { workspace = true }
+tauri-plugin-dialog = { workspace = true }
+jr-server = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+serde_json = { workspace = true }

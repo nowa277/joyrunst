@@ -1,0 +1,21 @@
+[package]
+name = "jr-engine"
+description = "注入通道 (testprovider/settings) + 单设备播放状态机"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+lints.workspace = true
+
+[dependencies]
+jr-core = { workspace = true }
+jr-adb = { workspace = true }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[features]
+# MockInjectChannel (无设备全链路测试)
+test-util = []

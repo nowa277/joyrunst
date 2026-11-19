@@ -1,0 +1,15 @@
+[package]
+name = "jr-core"
+description = "纯逻辑内核: 点/路线/运动学/GPX 解析 (对照 RS motion.py + gpx.py 行为)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+lints.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+roxmltree = { workspace = true }
+sha2 = { workspace = true }
