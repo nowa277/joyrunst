@@ -12,17 +12,21 @@
 use std::time::Duration;
 
 pub mod channel;
+pub mod device;
 pub mod machine;
 #[cfg(feature = "test-util")]
 pub mod mock;
 #[cfg(test)]
 mod tests;
+pub mod watchdog;
 
 pub use channel::{
     AndroidOptions, ChannelMode, ChannelSpawner, Diagnostics, InjectChannel, Injection, Provider,
     RealSpawner, connect,
 };
+pub use device::{Fleet, SessionStatus};
 pub use machine::{Command, DeviceActor, Discovery, Handle, RouteInfo, State, Status};
+pub use watchdog::WatchdogPolicy;
 
 /// LSPatch 补丁包包名 (android.py:116)。
 pub const PACKAGE: &str = "com.joyrunworld.app";
