@@ -5,6 +5,9 @@ members = [
     "crates/jr-adb",
     "crates/jr-engine",
     "crates/jr-server",
+    "crates/jr-registry",
+    "crates/jr-preset",
+    "crates/jr-guard",
     "app/src-tauri",
 ]
 # 默认构建/测试只跑内核 crates; Tauri 壳需要 webkit2gtk-4.1 (系统依赖), 单独 -p app 构建
@@ -13,6 +16,9 @@ default-members = [
     "crates/jr-adb",
     "crates/jr-engine",
     "crates/jr-server",
+    "crates/jr-registry",
+    "crates/jr-preset",
+    "crates/jr-guard",
 ]
 
 [workspace.package]
@@ -27,6 +33,9 @@ jr-core = { path = "crates/jr-core" }
 jr-adb = { path = "crates/jr-adb" }
 jr-engine = { path = "crates/jr-engine" }
 jr-server = { path = "crates/jr-server" }
+jr-registry = { path = "crates/jr-registry" }
+jr-preset = { path = "crates/jr-preset" }
+jr-guard = { path = "crates/jr-guard" }
 # 异步与 HTTP
 tokio = { version = "1", features = ["full"] }
 axum = "0.8"

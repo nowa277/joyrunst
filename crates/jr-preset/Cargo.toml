@@ -1,0 +1,18 @@
+[package]
+name = "jr-preset"
+description = "设备预置流水线 + 人脸推送 (对照 webui/adbtools.py:84-134 + runner.push_face)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+lints.workspace = true
+
+[dependencies]
+jr-adb = { workspace = true }
+tokio = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
