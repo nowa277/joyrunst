@@ -6,7 +6,13 @@
 set -uo pipefail
 S=10CD9D0FR0001JD
 B=http://127.0.0.1:8820/api
-J() { curl -s -m 25 -XPOST "$B/$1" -H 'Content-Type: application/json' -d "${2:-{}}"; }
+# 注意: 不能写 -d "${2:-{}}" — bash 会把末尾 } 当字面量拼进已设置的 $2
+# (实测: $2 有值时 body 多一个 } → 服务器报 trailing characters)
+J() {
+  local data="${2:-}"
+  if [ -z "$data" ]; then data='{}'; fi
+  curl -s -m 25 -XPOST "$B/$1" -H 'Content-Type: application/json' -d "$data"
+}
 ST() { curl -s -m 5 "$B/status"; }
 
 echo "== 0. 预检 (防双写者互踩 + 坑#1 定位开关预开) =="
