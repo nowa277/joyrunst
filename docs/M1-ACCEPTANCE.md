@@ -2,6 +2,11 @@
 
 > 对应 ROADMAP v2 M1 验收标准 1-8。执行前提见 §0。
 > 协议行为对照基准: `docs/background/protocol.md` §1-§2; 结果逐条打勾记录到文末表格。
+>
+> **2026-11-19 调整: 单设备路径 (huawei only)** — 用户决定仅用当前 USB 连接的 huawei
+> 做本阶段真机调试。§2 (vivo/testprovider) 顺延为后补项; testprovider 的 adb 命令序列
+> 已由 `crates/jr-engine/tests/argv_lock.rs` 逐字节锁定 (假 adb 记录 argv 对照
+> android.py), 无真机也能保证序列等价。
 
 ## 0. 前提与安全边界
 
@@ -29,7 +34,9 @@ cargo fmt --check
 通过后, 用 mock 走一遍 API 序列 (无设备): 见 `crates/jr-server/tests/` 的集成测试 —
 等价于本节 §2 步骤 1-6 的 HTTP 层断言。
 
-## 2. vivo (testprovider 通道)
+## 2. vivo (testprovider 通道) — 后补 (设备暂不在位)
+
+> 序列等价由 argv_lock 测试锁定; 真机步骤保留在表内, 拿到 vivo 时照跑即可。
 
 | # | 步骤 | 期望 | 命令/观察点 |
 |---|---|---|---|
@@ -44,7 +51,7 @@ cargo fmt --check
 | 9 | 锁定语义 | playing 时 route/settings/connect → 400 且错误文本与 RS 一致 | `curl -XPOST :8820/api/route ...` |
 | 10 | disconnect | state=idle, connected=false | status |
 
-## 3. huawei (settings 通道)
+## 3. huawei (settings 通道) — 本阶段主验收路径
 
 | # | 步骤 | 期望 |
 |---|---|---|
