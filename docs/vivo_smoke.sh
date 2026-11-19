@@ -26,7 +26,7 @@ echo "  原始响应: $BODY"
 echo "$BODY" | python3 -c "
 import json,sys
 d=json.load(sys.stdin)
-if 'error' in d:
+if d.get('error'):
     print('!! connect 错误:', d['error']); sys.exit(1)
 print('state:',d['state'],'| mode:',(d['diagnostics'] or {}).get('mode'))
 sys.exit(0 if d['state']=='ready' else 1)" || { echo "!! connect 失败, 中止 (若为 location disabled: adb -s $S shell cmd location set-location-enabled true 后重跑)"; exit 1; }

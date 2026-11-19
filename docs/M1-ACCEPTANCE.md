@@ -74,6 +74,6 @@ cargo fmt --check
 
 | 项 | vivo 结果 | huawei 结果 | 备注 |
 |---|---|---|---|
-| §2.1-§2.10 / §3.1-§3.6 | 待执行 | **✅ 2026-11-19 全过** (用户实证: 状态机/锁定语义/stop→start 注入复活/GUI) | |
-| GUI §4 | | ✅ (截图实证; 人脸推送确认属 M2, 设备侧旧图继续生效) | UI 美化 M4 |
-| cargo test/clippy/fmt | ✅ | ✅ 88 测试 0 失败 (e862e37 时点) | |
+| §2.1-§2.10 / §3.1-§3.6 | **✅ 2026-11-19 通关** (connect mode=testprovider 实证 + GUI 全程可控, 用户确认"测试通关"; 脚本 step1 后的误报为脚本自身 null 检查 bug, 已修 faf22ad 后续) | **✅ 2026-11-19 全过** (状态机/锁定语义/stop→start 注入复活) | vivo connect 响应实证: mode=testprovider, 注入点=路线首点, session 路线跨重启恢复 (97 点 3280.7m) |
+| GUI §4 | ✅ "gui 上完全可控" | ✅ | 人脸推送属 M2 (设备侧旧图继续生效); UI 美化 M4 |
+| cargo test/clippy/fmt | ✅ | ✅ | 88 测试 0 失败 |
