@@ -54,8 +54,7 @@ pub fn run() {
                 // 必须 run 在 tokio 运行时上下文里 — tauri::async_runtime::spawn
                 // 的闭包即运行在 Tauri 托管的 tokio 运行时内 (setup 主线程不在)。
                 let discovery = jr_engine::Discovery::spawn(Arc::clone(&adb));
-                let spawner: Arc<dyn jr_engine::ChannelSpawner> =
-                    Arc::new(jr_engine::RealSpawner);
+                let spawner: Arc<dyn jr_engine::ChannelSpawner> = Arc::new(jr_engine::RealSpawner);
                 let handle =
                     jr_engine::DeviceActor::spawn(spawner, Arc::clone(&adb), discovery, Some(path));
                 tracing::info!(port, "jr-server 已随桌面壳启动");

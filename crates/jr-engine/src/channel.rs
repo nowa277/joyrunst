@@ -320,7 +320,10 @@ async fn testprovider_connect(
     let original = parse_mock_mode(&mode_out)
         .or_else(|| (mode_out.contains("No operations")).then(|| "default".to_owned()))
         .ok_or_else(|| {
-            EngineError::Channel("Cannot determine original mock-location permission".into())
+            // 原文随错误带回 — 机型输出差异可自诊断 (RS 文案 + 诊断扩展)
+            EngineError::Channel(format!(
+                "Cannot determine original mock-location permission (raw: {mode_out:?})"
+            ))
         })?;
     adb.shell_checked(
         &udid,
@@ -345,7 +348,9 @@ async fn testprovider_connect(
     }))
 }
 
-/// 解析 appops 输出里的 mock_location 值 — android.py:155-159 的正则手工化。
+/// 解析 appops 输出里的 mock_location 值 — android.py:155-159 的正则语义
+/// (`mock_location:\s*(allow|ignore|deny|default|foreground)` 子串匹配):
+/// 值后允许任意后缀 (部分 ROM 会在值后附加时间/说明), 前缀匹配而非整 token 相等。
 fn parse_mock_mode(text: &str) -> Option<String> {
     const VALUES: [&str; 5] = ["allow", "ignore", "deny", "default", "foreground"];
     for line in text.lines() {
@@ -357,10 +362,10 @@ fn parse_mock_mode(text: &str) -> Option<String> {
         let Some(rest) = rest.strip_prefix(':') else {
             continue;
         };
-        let value = rest.split_whitespace().next()?;
-        let value = value.to_lowercase();
-        if VALUES.contains(&value.as_str()) {
-            return Some(value);
+        let rest = rest.trim_start();
+        let lower_rest = rest.to_lowercase();
+        if let Some(value) = VALUES.iter().find(|v| lower_rest.starts_with(*v)) {
+            return Some((*value).to_owned());
         }
     }
     None
