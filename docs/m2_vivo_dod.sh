@@ -32,7 +32,7 @@ curl -s -m 2 "$B/api/health" >/dev/null 2>&1 || { echo "!! runst app 未就绪 (
 ok "adb 在线 / app 就绪 / paceghost 实例已停"
 
 echo "===== 1. 清洁起点: 断开已有同名会话 ====="
-if sess "print('exists')" | grep -q exists; then
+if [ -n "$(sess "print('x' if s else '')")" ]; then
   J "fleet/$S/disconnect" '{}' >/dev/null; ok "已断开旧会话"
 else
   ok "无旧会话"
@@ -100,8 +100,10 @@ PYEOF
   SRC=/tmp/m2_face_backup.jpg
   echo "  设备无人脸图, 生成占位图"
 fi
-B64=$(python3 -c "import base64;print(base64.b64encode(open('$SRC','rb').read()).decode())")
-FB=$(J "fleet/$S/face" "{\"filename\":\"dod_face.jpg\",\"data_b64\":\"$B64\"}")
+python3 -c "
+import base64, json
+print(json.dumps({'filename': 'dod_face.jpg', 'data_b64': base64.b64encode(open('$SRC','rb').read()).decode()}))" > /tmp/m2_face_body.json
+FB=$(curl -s -m 60 -XPOST "$B/api/fleet/$S/face" -H 'Content-Type: application/json' -d @/tmp/m2_face_body.json)
 if echo "$FB" | grep -q '"ok": *true'; then ok "face 推送: $(echo "$FB" | head -c 160)"; else bad "face 失败: $(echo "$FB" | head -c 200)"; fi
 DEV_SIZE=$(adb -s "$S" shell stat -c %s "$FACE_DEV" 2>/dev/null | tr -d '\r')
 echo "  设备侧 face_use.jpg: ${DEV_SIZE:-?} B"
@@ -135,7 +137,7 @@ echo "===== 9. 收尾: stop / disconnect / appops 还原 ====="
 J "fleet/$S/stop" '{}' >/dev/null
 J "fleet/$S/disconnect" '{}' >/dev/null
 sleep 1
-[ -z "$(sess "print('x')")" ] && ok "会话已移除" || bad "会话仍存在"
+[ -z "$(sess "print('x' if s else '')")" ] && ok "会话已移除" || bad "会话仍存在"
 APOPS=$(adb -s "$S" shell appops get com.android.shell android:mock_location 2>/dev/null | tr -d '\r')
 echo "  appops com.android.shell mock_location: ${APOPS:-（空）}"
 echo "$APOPS" | grep -qiE "default|No operations" && ok "appops 已还原" || echo "  ⚠️ appops 现值: $APOPS (若为 allow 请手动还原)"
