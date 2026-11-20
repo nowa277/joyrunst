@@ -4,7 +4,7 @@
 //! 失败语义沿用 M1: 响应含顶层 `error` 键即失败。后端不可达时保留上次数据,
 //! 顶部横幅提示并继续重试。布局美化留 M4。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gloo_net::http::Request;
@@ -13,14 +13,14 @@ use leptos::prelude::*;
 use leptos_meta::{Title, provide_meta_context};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
 const API: &str = "http://127.0.0.1:8820";
 
 // ---------- 契约类型 (宽松解析: 未知字段忽略, 缺省字段回落) ----------
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
 struct PointData {
     lat: f64,
@@ -72,16 +72,92 @@ struct DiscoveredDevice {
     kind: String,
 }
 
-/// 登记表行: 字段类型以 devices.json 为准但前端只读展示, 用 Value 容忍差异。
-#[derive(Debug, Clone, Deserialize, Default)]
+/// 登记表行 — 与 jr-registry `DeviceEntry` 对齐 (M3 起可编辑)。
+#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
 #[serde(default)]
 struct RegistryRow {
-    alias: Value,
-    serial: Value,
-    port: Value,
-    mode: Value,
-    cadence: Value,
-    speed_kmh: Value,
+    alias: String,
+    serial: String,
+    wifi: String,
+    port: u16,
+    mode: String,
+    cadence: u32,
+    speed_kmh: f64,
+    face: String,
+    jrdevice: String,
+}
+
+/// 登记表编辑缓冲行: 全部字段用 String 承接 input 内容, `id` 作为稳定 key
+/// (每次整表重载分配新 id, 触发输入框以新初值重建)。
+#[derive(Debug, Clone, Default, PartialEq)]
+struct RegistryEditRow {
+    id: u64,
+    alias: String,
+    serial: String,
+    wifi: String,
+    port: String,
+    mode: String,
+    cadence: String,
+    speed_kmh: String,
+    face: String,
+    jrdevice: String,
+    is_new: bool,
+}
+
+impl RegistryEditRow {
+    fn from_source(row: &RegistryRow, id: u64) -> Self {
+        Self {
+            id,
+            alias: row.alias.clone(),
+            serial: row.serial.clone(),
+            wifi: row.wifi.clone(),
+            port: row.port.to_string(),
+            mode: if row.mode.is_empty() {
+                "testprovider".to_owned()
+            } else {
+                row.mode.clone()
+            },
+            cadence: row.cadence.to_string(),
+            speed_kmh: row.speed_kmh.to_string(),
+            face: row.face.clone(),
+            jrdevice: row.jrdevice.clone(),
+            is_new: false,
+        }
+    }
+
+    fn new_row(id: u64, port: u16) -> Self {
+        Self {
+            id,
+            alias: String::new(),
+            serial: String::new(),
+            wifi: String::new(),
+            port: port.to_string(),
+            mode: "testprovider".to_owned(),
+            cadence: "131".to_owned(),
+            speed_kmh: "13.33".to_owned(),
+            face: String::new(),
+            jrdevice: String::new(),
+            is_new: true,
+        }
+    }
+}
+
+/// 一键流水线响应 — 200 `{ok, steps}` / 409 `{error, confirm_required}`。
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+struct PipelineResult {
+    ok: Option<bool>,
+    steps: Vec<StepInfo>,
+    error: Option<String>,
+    confirm_required: Option<bool>,
+}
+
+/// `GET /api/fleet/{key}/device-log` 响应。
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+struct DeviceLog {
+    log: String,
+    channel: Value,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -132,6 +208,15 @@ struct OnboardResult {
 struct ImportedRoute {
     points: Vec<PointOut>,
     name: String,
+}
+
+/// `POST /api/search` 结果项 (最多 5 条, name ≤300 字符)。
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+struct SearchResult {
+    name: String,
+    lat: f64,
+    lng: f64,
 }
 
 // ---------- 查询辅助 ----------
@@ -221,10 +306,12 @@ fn connect_body(platform: &str, target: &str) -> String {
 // ---------- HTTP: 契约语义 ----------
 
 fn error_text(v: &Value) -> Option<String> {
-    v.get("error").map(|e| match e {
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
-    })
+    match v.get("error") {
+        // RS status DTO 的 error 字段无错时为 null — 不是错误。
+        Some(Value::Null) | None => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(other) => Some(other.to_string()),
+    }
 }
 
 fn http_error(text: &str, status: u16) -> String {
@@ -261,17 +348,48 @@ fn b64(data: &[u8]) -> String {
         let b2 = chunk.get(2).copied().unwrap_or(0);
         out.push(TABLE[(b0 >> 2) as usize] as char);
         out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[(b2 & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(b2 & 0x3f) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
 
-async fn post_value(path: &str, body: String) -> Result<Value, String> {
+/// POST → (status, JSON)。网络/解析失败视为 Err; 非 2xx 但 body 是 JSON 时
+/// 仍返回 status 供流水线识别 409 `confirm_required`。顶层 `error` 不在这里裁决。
+async fn post_status(path: &str, body: String) -> Result<(u16, Value), String> {
     let resp = Request::post(&format!("{API}{path}"))
         .header("Content-Type", "application/json")
         .body(body)
         .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(|e| format!("连接 {API} 失败: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    match serde_json::from_str::<Value>(&text) {
+        Ok(value) => Ok((status, value)),
+        Err(e) => {
+            if (200..300).contains(&status) {
+                let snippet: String = text.chars().take(200).collect();
+                Err(format!("响应解析失败: {e} (body: {snippet})"))
+            } else {
+                Err(http_error(&text, status))
+            }
+        }
+    }
+}
+
+/// GET → JSON (顶层 `error` 键即失败)。
+async fn get_value(path: &str) -> Result<Value, String> {
+    let resp = Request::get(&format!("{API}{path}"))
         .send()
         .await
         .map_err(|e| format!("连接 {API} 失败: {e}"))?;
@@ -284,6 +402,18 @@ async fn post_value(path: &str, body: String) -> Result<Value, String> {
         let snippet: String = text.chars().take(200).collect();
         format!("响应解析失败: {e} (body: {snippet})")
     })?;
+    if let Some(e) = error_text(&value) {
+        return Err(e);
+    }
+    Ok(value)
+}
+
+/// POST → JSON。顶层含 `error` 键即失败 (M1 post_json 语义)。
+async fn post_value(path: &str, body: String) -> Result<Value, String> {
+    let (status, value) = post_status(path, body).await?;
+    if !(200..300).contains(&status) {
+        return Err(error_text(&value).unwrap_or_else(|| format!("HTTP {status}")));
+    }
     if let Some(e) = error_text(&value) {
         return Err(e);
     }
@@ -354,6 +484,299 @@ fn run_guard_action(
     });
 }
 
+/// 一键流水线 (run / stop-pipeline): 409 或 confirm_required → window.confirm
+/// 后带 `{confirm:true}` 重试; 结果 steps 原样展示。
+fn run_pipeline(
+    key: String,
+    suffix: &'static str,
+    busy: RwSignal<bool>,
+    card_error: RwSignal<Option<String>>,
+    steps_out: RwSignal<Vec<StepInfo>>,
+    fleet: RwSignal<Option<FleetData>>,
+    fleet_error: RwSignal<Option<String>>,
+) {
+    busy.set(true);
+    card_error.set(None);
+    steps_out.set(Vec::new());
+    spawn_local(async move {
+        let path = format!("/api/fleet/{key}/{suffix}");
+        let mut outcome = post_status(&path, "{}".to_owned()).await;
+
+        if let Ok((status, value)) = &outcome {
+            let needs_confirm = *status == 409
+                || value.get("confirm_required").and_then(Value::as_bool) == Some(true);
+            if needs_confirm {
+                let message = value
+                    .get("error")
+                    .map(cell)
+                    .unwrap_or_else(|| "该操作需要确认, 是否继续?".to_owned());
+                let confirmed = web_sys::window()
+                    .map(|window| {
+                        window
+                            .confirm_with_message(&format!("{message}\n\n确认继续?"))
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+                if !confirmed {
+                    busy.set(false);
+                    return;
+                }
+                outcome = post_status(&path, json!({"confirm": true}).to_string()).await;
+            }
+        }
+
+        busy.set(false);
+        match outcome {
+            Ok((status, value)) => {
+                let parsed: PipelineResult =
+                    serde_json::from_value(value.clone()).unwrap_or_default();
+                steps_out.set(parsed.steps);
+                if (200..300).contains(&status) {
+                    if parsed.ok == Some(false) {
+                        card_error.set(Some(
+                            parsed
+                                .error
+                                .or_else(|| error_text(&value))
+                                .unwrap_or_else(|| "流水线未成功".to_owned()),
+                        ));
+                    } else {
+                        card_error.set(None);
+                    }
+                    refresh_fleet(fleet, fleet_error);
+                } else {
+                    card_error.set(Some(
+                        parsed
+                            .error
+                            .or_else(|| error_text(&value))
+                            .unwrap_or_else(|| format!("HTTP {status}")),
+                    ));
+                }
+            }
+            Err(e) => card_error.set(Some(e)),
+        }
+    });
+}
+
+fn fetch_device_log(
+    key: String,
+    busy: RwSignal<bool>,
+    log: RwSignal<Option<DeviceLog>>,
+    error: RwSignal<Option<String>>,
+) {
+    busy.set(true);
+    error.set(None);
+    spawn_local(async move {
+        match get_value(&format!("/api/fleet/{key}/device-log?lines=40")).await {
+            Ok(value) => match serde_json::from_value::<DeviceLog>(value) {
+                Ok(parsed) => log.set(Some(parsed)),
+                Err(e) => error.set(Some(format!("device-log 响应解析失败: {e}"))),
+            },
+            Err(e) => error.set(Some(e)),
+        }
+        busy.set(false);
+    });
+}
+
+// ---------- Leaflet JS 桥 (map.js) ----------
+
+/// 取 globalThis.RunstMap (map.js 挂载)。
+fn map_api() -> Result<JsValue, String> {
+    let api = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("RunstMap"))
+        .map_err(|e| format!("读取 RunstMap 失败: {e:?}"))?;
+    if api.is_undefined() || api.is_null() {
+        return Err("map.js 未加载 (window.RunstMap 不存在)".to_owned());
+    }
+    Ok(api)
+}
+
+fn map_function(name: &str) -> Result<(JsValue, js_sys::Function), String> {
+    let api = map_api()?;
+    let value = js_sys::Reflect::get(&api, &JsValue::from_str(name))
+        .map_err(|e| format!("读取 RunstMap.{name} 失败: {e:?}"))?;
+    let function = value
+        .dyn_into::<js_sys::Function>()
+        .map_err(|_| format!("RunstMap.{name} 不是函数"))?;
+    Ok((api, function))
+}
+
+fn map_call(name: &str, args: &[JsValue]) -> Result<JsValue, String> {
+    let (api, function) = map_function(name)?;
+    let array = js_sys::Array::new();
+    for arg in args {
+        array.push(arg);
+    }
+    function
+        .apply(&api, &array)
+        .map_err(|e| format!("RunstMap.{name} 调用失败: {e:?}"))
+}
+
+fn map_set_route(points: &[PointData]) -> Result<(), String> {
+    map_set_route_inner(points, false)
+}
+
+/// 渲染路线并缩放到可见范围 (初始化/导入/打开编辑器时用; 编辑动作不缩放)。
+fn map_set_route_fit(points: &[PointData]) -> Result<(), String> {
+    map_set_route_inner(points, true)
+}
+
+fn map_set_route_inner(points: &[PointData], fit: bool) -> Result<(), String> {
+    let encoded = serde_json::to_string(points).map_err(|e| format!("路线序列化失败: {e}"))?;
+    map_call(
+        "setRoute",
+        &[JsValue::from_str(&encoded), JsValue::from_bool(fit)],
+    )?;
+    Ok(())
+}
+
+fn map_set_playback(lat: f64, lng: f64) {
+    let _ = map_call(
+        "setPlayback",
+        &[JsValue::from_f64(lat), JsValue::from_f64(lng)],
+    );
+}
+
+fn map_set_view(lat: f64, lng: f64, zoom: f64) {
+    let _ = map_call(
+        "setView",
+        &[
+            JsValue::from_f64(lat),
+            JsValue::from_f64(lng),
+            JsValue::from_f64(zoom),
+        ],
+    );
+}
+
+fn map_destroy() {
+    let _ = map_call("destroy", &[]);
+}
+
+fn snapshot_route(points: RwSignal<Vec<PointData>>, history: RwSignal<Vec<Vec<PointData>>>) {
+    let current = points.get_untracked();
+    history.update(|stack| {
+        stack.push(current);
+        if stack.len() > 200 {
+            stack.remove(0);
+        }
+    });
+}
+
+/// 等待容器挂载后调用 RunstMap.init; 回调通过 Closure::into_js_value 交给 JS
+/// (泄漏到页面生命周期, 由 map.js destroy 停止调用)。最多重试 120 帧。
+fn init_map_when_ready(
+    div_id: String,
+    points: RwSignal<Vec<PointData>>,
+    history: RwSignal<Vec<Vec<PointData>>>,
+    map_error: RwSignal<Option<String>>,
+    open: RwSignal<bool>,
+    current: Option<PointData>,
+    attempt: u32,
+) {
+    if !open.get_untracked() {
+        return;
+    }
+    let Some(window) = web_sys::window() else {
+        map_error.set(Some("无 window, 无法初始化地图".to_owned()));
+        return;
+    };
+    let Some(document) = window.document() else {
+        map_error.set(Some("无 document, 无法初始化地图".to_owned()));
+        return;
+    };
+    if document.get_element_by_id(&div_id).is_none() {
+        if attempt >= 120 {
+            map_error.set(Some("地图容器未挂载, 请收起后重试".to_owned()));
+            return;
+        }
+        // 条件渲染刚插入 DOM, 下一帧重试。
+        let retry_id = div_id.clone();
+        let callback = Closure::once_into_js(move || {
+            init_map_when_ready(
+                retry_id,
+                points,
+                history,
+                map_error,
+                open,
+                current,
+                attempt + 1,
+            );
+        });
+        let function: &js_sys::Function = callback.unchecked_ref();
+        let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(function, 16);
+        return;
+    }
+
+    let click = Closure::<dyn Fn(f64, f64)>::new(move |lat: f64, lng: f64| {
+        if !lat.is_finite() || !lng.is_finite() {
+            return;
+        }
+        if points.with_untracked(|route| route.len() >= MAX_DRAFT_POINTS) {
+            return;
+        }
+        snapshot_route(points, history);
+        points.update(|route| route.push(PointData { lat, lng }));
+        let _ = map_set_route(&points.get_untracked());
+    })
+    .into_js_value();
+
+    let drag = Closure::<dyn Fn(f64, f64, f64)>::new(move |index: f64, lat: f64, lng: f64| {
+        if !lat.is_finite() || !lng.is_finite() {
+            return;
+        }
+        let index = index.max(0.0) as usize;
+        if !points.with_untracked(|route| index < route.len()) {
+            return;
+        }
+        snapshot_route(points, history);
+        points.update(|route| {
+            if let Some(point) = route.get_mut(index) {
+                point.lat = lat;
+                point.lng = lng;
+            }
+        });
+        let _ = map_set_route(&points.get_untracked());
+    })
+    .into_js_value();
+
+    let right = Closure::<dyn Fn(f64)>::new(move |index: f64| {
+        let index = index.max(0.0) as usize;
+        if !points.with_untracked(|route| index < route.len()) {
+            return;
+        }
+        snapshot_route(points, history);
+        points.update(|route| {
+            if index < route.len() {
+                route.remove(index);
+            }
+        });
+        let _ = map_set_route(&points.get_untracked());
+    })
+    .into_js_value();
+
+    let args = js_sys::Array::new();
+    args.push(&JsValue::from_str(&div_id));
+    args.push(&click);
+    args.push(&drag);
+    args.push(&right);
+
+    match map_function("init") {
+        Ok((api, init)) => match init.apply(&api, &args) {
+            Ok(value) if value.as_bool() == Some(false) => {
+                map_error.set(Some("地图容器未找到".to_owned()));
+            }
+            Ok(_) => {
+                map_error.set(None);
+                // 打开编辑器/恢复草稿时缩放到整条路线; 之后的编辑动作不打断视角。
+                let _ = map_set_route_fit(&points.get_untracked());
+                if let Some(point) = current {
+                    map_set_playback(point.lat, point.lng);
+                }
+            }
+            Err(e) => map_error.set(Some(format!("初始化地图失败: {e:?} (Leaflet 是否已加载?)"))),
+        },
+        Err(e) => map_error.set(Some(e)),
+    }
+}
+
 fn main() {
     console_error_panic_hook::set_once();
     mount_to_body(App);
@@ -409,23 +832,6 @@ fn App() -> impl IntoView {
     let discovered_empty = Signal::derive(move || {
         fleet.with(|f| f.as_ref().map(|f| f.discovered.is_empty()).unwrap_or(true))
     });
-    let registry_rows = move || {
-        let rows = fleet.with(|f| f.as_ref().map(|f| f.registry.clone()).unwrap_or_default());
-        rows.into_iter()
-            .map(|r| {
-                view! {
-                    <tr>
-                        <td>{cell(&r.alias)}</td>
-                        <td>{cell(&r.serial)}</td>
-                        <td>{cell(&r.port)}</td>
-                        <td>{cell(&r.mode)}</td>
-                        <td>{cell(&r.cadence)}</td>
-                        <td>{cell(&r.speed_kmh)}</td>
-                    </tr>
-                }
-            })
-            .collect_view()
-    };
 
     view! {
         <main>
@@ -508,19 +914,7 @@ fn App() -> impl IntoView {
 
             <section>
                 <h2>"登记设备"</h2>
-                <table>
-                    <thead>
-                        <tr>
-                            <th>"alias"</th>
-                            <th>"serial"</th>
-                            <th>"port"</th>
-                            <th>"mode"</th>
-                            <th>"cadence"</th>
-                            <th>"speed_kmh"</th>
-                        </tr>
-                    </thead>
-                    <tbody>{registry_rows}</tbody>
-                </table>
+                <RegistryEditor fleet=fleet fleet_error=fleet_error />
             </section>
 
             <footer class="muted">
@@ -541,6 +935,14 @@ fn SessionCard(
     let card_error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let (cadence, set_cadence) = signal(String::new());
+    let route_editor_open = RwSignal::new(false);
+    let pipeline_steps = RwSignal::new(Vec::<StepInfo>::new());
+    let log_open = RwSignal::new(false);
+    let log_busy = RwSignal::new(false);
+    let device_log = RwSignal::new(None::<DeviceLog>);
+    let log_error = RwSignal::new(None::<String>);
+    // StoredValue 是 Copy — 供 Show/条件渲染闭包捕获会话 key。
+    let key_sv = StoredValue::new(session_key.clone());
 
     let state = Signal::derive({
         let key = session_key.clone();
@@ -647,6 +1049,55 @@ fn SessionCard(
                 fleet_error,
             )
         }
+    };
+
+    let do_pipeline_run = {
+        let key = session_key.clone();
+        move |_| {
+            run_pipeline(
+                key.clone(),
+                "run",
+                busy,
+                card_error,
+                pipeline_steps,
+                fleet,
+                fleet_error,
+            )
+        }
+    };
+    let do_pipeline_stop = {
+        let key = session_key.clone();
+        move |_| {
+            run_pipeline(
+                key.clone(),
+                "stop-pipeline",
+                busy,
+                card_error,
+                pipeline_steps,
+                fleet,
+                fleet_error,
+            )
+        }
+    };
+    let toggle_route_editor = move |_| {
+        let next = !route_editor_open.get_untracked();
+        if !next {
+            map_destroy();
+        }
+        route_editor_open.set(next);
+    };
+    let toggle_log = move |_| {
+        if log_open.get_untracked() {
+            log_open.set(false);
+            return;
+        }
+        log_open.set(true);
+        if device_log.get_untracked().is_none() {
+            fetch_device_log(key_sv.get_value(), log_busy, device_log, log_error);
+        }
+    };
+    let refresh_log = move |_| {
+        fetch_device_log(key_sv.get_value(), log_busy, device_log, log_error);
     };
 
     // 步频: 整数优先, 否则小数; 非数字直接报错不发请求。
@@ -826,6 +1277,71 @@ fn SessionCard(
                 </Show>
             </div>
 
+            <div class="controls">
+                <button
+                    class="secondary"
+                    on:click=do_pipeline_run
+                    disabled=move || busy.get()
+                    title="POST /api/fleet/{key}/run (409 时询问确认)"
+                >
+                    "⚡ 一键开跑"
+                </button>
+                <button
+                    class="danger"
+                    on:click=do_pipeline_stop
+                    disabled=move || busy.get()
+                    title="POST /api/fleet/{key}/stop-pipeline (409 时询问确认)"
+                >
+                    "⏹ 一键停止"
+                </button>
+                <button class="secondary" on:click=toggle_route_editor disabled=move || busy.get()>
+                    {move || if route_editor_open.get() { "收起路线编辑" } else { "编辑路线" }}
+                </button>
+                <button class="secondary" on:click=toggle_log disabled=move || busy.get()>
+                    "查看日志"
+                </button>
+            </div>
+
+            <Show when=move || !pipeline_steps.get().is_empty()>
+                <ul class="steps pipeline-steps">
+                    {move || {
+                        pipeline_steps
+                            .get()
+                            .into_iter()
+                            .map(|step| {
+                                let StepInfo { step, ok, detail } = step;
+                                let detail = detail.unwrap_or_default();
+                                let has_detail = !detail.is_empty();
+                                view! {
+                                    <li class=move || if ok { "step-ok" } else { "step-bad" }>
+                                        {if ok { "✔ " } else { "✘ " }}
+                                        <code>{step}</code>
+                                        <Show when=move || has_detail>
+                                            <span class="muted">" — " {detail.clone()}</span>
+                                        </Show>
+                                    </li>
+                                }
+                            })
+                            .collect_view()
+                    }}
+                </ul>
+            </Show>
+
+            {move || {
+                route_editor_open
+                    .get()
+                    .then(|| {
+                        view! {
+                            <RouteEditor
+                                session_key=key_sv.get_value()
+                                open=route_editor_open
+                                fleet=fleet
+                                fleet_error=fleet_error
+                            />
+                        }
+                    })
+            }}
+
             <label class="file">
                 "导入 GPX (本会话)"
                 <input type="file" accept=".gpx" on:change=on_file />
@@ -859,9 +1375,37 @@ fn SessionCard(
                 </Show>
             </div>
 
+            <Show when=move || log_open.get()>
+                <div class="subcard">
+                    <div class="row">
+                        <strong class="small">"设备日志"</strong>
+                        <span class="muted small">
+                            {move || device_log.get().map(|l| cell(&l.channel)).unwrap_or_default()}
+                        </span>
+                        <button class="secondary" on:click=refresh_log disabled=move || log_busy.get()>
+                            "刷新"
+                        </button>
+                        <button class="secondary" on:click=move |_| log_open.set(false)>
+                            "关闭"
+                        </button>
+                    </div>
+                    <Show when=move || log_busy.get()>
+                        <p class="muted small">"读取日志中…"</p>
+                    </Show>
+                    <Show when=move || log_error.get().is_some()>
+                        <p class="err">{move || log_error.get().unwrap_or_default()}</p>
+                    </Show>
+                    <Show when=move || device_log.get().is_some()>
+                        <pre class="log">
+                            {move || device_log.get().map(|l| l.log).unwrap_or_default()}
+                        </pre>
+                    </Show>
+                </div>
+            </Show>
+
             <div class="row">
                 <label>
-                    "步频 "
+                    "手动步频 "
                     <input type="text" placeholder="120" bind:value=(cadence, set_cadence) />
                 </label>
                 <button class="secondary" on:click=do_cadence disabled=move || busy.get()>
@@ -869,10 +1413,1103 @@ fn SessionCard(
                 </button>
             </div>
 
+            <CadenceCalculator
+                session_key=key_sv.get_value()
+                fleet=fleet
+                fleet_error=fleet_error
+            />
+
             <Show when=move || card_error.get().is_some()>
                 <p class="err">{move || card_error.get().unwrap_or_default()}</p>
             </Show>
         </article>
+    }
+}
+
+// ---------- 路线编辑器 (任务 A) ----------
+
+const MAX_DRAFT_POINTS: usize = 10_000;
+
+fn draft_key(device_key: &str) -> String {
+    format!("runst-draft-v1:{device_key}")
+}
+
+/// 读取并校验草稿: points 必须是数组, ≤10000 点, lat/lng 有限且
+/// |lat|≤85 / |lng|≤180; 任一不合法返回 None (RS app.js:275-279 同款)。
+fn read_draft(device_key: &str) -> Option<(Vec<PointData>, String)> {
+    let storage = web_sys::window()?.local_storage().ok()??;
+    let raw = storage.get_item(&draft_key(device_key)).ok()??;
+    let value: Value = serde_json::from_str(&raw).ok()?;
+    let entries = value.get("points")?.as_array()?;
+    if entries.len() > MAX_DRAFT_POINTS {
+        return None;
+    }
+    let mut points = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let lat = entry.get("lat")?.as_f64()?;
+        let lng = entry.get("lng")?.as_f64()?;
+        if !lat.is_finite() || !lng.is_finite() {
+            return None;
+        }
+        if lat.abs() > 85.0 || lng.abs() > 180.0 {
+            return None;
+        }
+        points.push(PointData { lat, lng });
+    }
+    let name = value
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    Some((points, name))
+}
+
+/// 草稿写入失败 (隐私模式/localStorage 不可用) 静默忽略。
+fn save_draft(device_key: &str, points: &[PointData], name: &str) {
+    let Some(storage) = web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    else {
+        return;
+    };
+    let payload = json!({"points": points, "name": name});
+    if let Ok(text) = serde_json::to_string(&payload) {
+        let _ = storage.set_item(&draft_key(device_key), &text);
+    }
+}
+
+fn safe_dom_id(key: &str) -> String {
+    let mut out = String::with_capacity(key.len() + 10);
+    out.push_str("runst-map-");
+    for ch in key.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    out
+}
+
+fn safe_filename(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.trim().chars() {
+        if ch.is_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            out.push(ch);
+        } else if ch.is_whitespace() {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        "route".to_owned()
+    } else {
+        out
+    }
+}
+
+fn gpx_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// 客户端拼 GPX 1.1 track (不含时间/高程; 后端 parse_gpx 只取坐标)。
+fn gpx_text(name: &str, points: &[PointData]) -> String {
+    let mut out = String::new();
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    out.push_str(
+        "<gpx version=\"1.1\" creator=\"runst\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n",
+    );
+    out.push_str(&format!(
+        "  <trk><name>{}</name><trkseg>\n",
+        gpx_escape(name)
+    ));
+    for point in points {
+        out.push_str(&format!(
+            "    <trkpt lat=\"{:.8}\" lon=\"{:.8}\"></trkpt>\n",
+            point.lat, point.lng
+        ));
+    }
+    out.push_str("  </trkseg></trk>\n</gpx>\n");
+    out
+}
+
+fn download_text(filename: &str, mime: &str, text: &str) -> Result<(), String> {
+    let window = web_sys::window().ok_or_else(|| "无 window".to_owned())?;
+    let document = window.document().ok_or_else(|| "无 document".to_owned())?;
+    let parts = js_sys::Array::new();
+    parts.push(&JsValue::from_str(text));
+    let bag = web_sys::BlobPropertyBag::new();
+    bag.set_type(mime);
+    let blob = web_sys::Blob::new_with_str_sequence_and_options(parts.as_ref(), &bag)
+        .map_err(|e| format!("创建 Blob 失败: {e:?}"))?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob)
+        .map_err(|e| format!("创建下载 URL 失败: {e:?}"))?;
+    let anchor = document
+        .create_element("a")
+        .map_err(|e| format!("创建下载链接失败: {e:?}"))?
+        .dyn_into::<web_sys::HtmlAnchorElement>()
+        .map_err(|_| "下载链接元素类型错误".to_owned())?;
+    anchor.set_href(&url);
+    anchor.set_download(filename);
+    anchor.click();
+    let _ = web_sys::Url::revoke_object_url(&url);
+    Ok(())
+}
+
+#[component]
+fn RouteEditor(
+    session_key: String,
+    open: RwSignal<bool>,
+    fleet: RwSignal<Option<FleetData>>,
+    fleet_error: RwSignal<Option<String>>,
+) -> impl IntoView {
+    let div_id = safe_dom_id(&session_key);
+    let session_route = fleet.with_untracked(|data| {
+        find_session(data, &session_key)
+            .and_then(|session| session.status.route.clone())
+            .unwrap_or_default()
+    });
+    // 草稿优先 (RS 同款): 有效草稿恢复点/名称; 否则用会话当前路线。
+    let (initial_points, initial_name) = match read_draft(&session_key) {
+        Some((points, name)) => (points, name),
+        None => (session_route.points, session_route.name),
+    };
+    let initial_current = fleet.with_untracked(|data| {
+        find_session(data, &session_key).and_then(|session| session.status.current.clone())
+    });
+
+    let points = RwSignal::new(initial_points);
+    let history = RwSignal::new(Vec::<Vec<PointData>>::new());
+    let (name, set_name) = signal(initial_name);
+    let busy = RwSignal::new(false);
+    let editor_error = RwSignal::new(None::<String>);
+    let editor_note = RwSignal::new(None::<String>);
+    let map_error = RwSignal::new(None::<String>);
+
+    // 初始化 Leaflet: Effect 在 DOM 挂载后运行; 未挂载时按帧重试。
+    let init_id = div_id.clone();
+    let init_current = initial_current;
+    Effect::new(move |_| {
+        init_map_when_ready(
+            init_id.clone(),
+            points,
+            history,
+            map_error,
+            open,
+            init_current.clone(),
+            0,
+        );
+    });
+
+    // 播放位置: 每次 fleet 轮询 (2s) 后刷新红色 marker。
+    let playback_key = session_key.clone();
+    Effect::new(move |_| {
+        let current = fleet.with(|data| {
+            find_session(data, &playback_key).and_then(|session| session.status.current.clone())
+        });
+        if let Some(point) = current {
+            map_set_playback(point.lat, point.lng);
+        }
+    });
+
+    // 草稿自动保存: points/name 任何变化 (加点/拖拽/删除/撤销/清空/导入/改名)
+    // 都立即写入 localStorage; 存储不可用时静默。首次渲染不写 — 只有用户
+    // 实际编辑后才产生草稿 (RS `edited()` 语义), 避免空草稿遮蔽会话路线。
+    let draft_device_key = session_key.clone();
+    let draft_armed = RwSignal::new(false);
+    Effect::new(move |_| {
+        let draft_points = points.get();
+        let draft_name = name.get();
+        if !draft_armed.get_untracked() {
+            draft_armed.set(true);
+            return;
+        }
+        save_draft(&draft_device_key, &draft_points, &draft_name);
+    });
+
+    // 地点搜索: 只平移地图 (setView), 不自动加点。
+    let (search_query, set_search_query) = signal(String::new());
+    let search_busy = RwSignal::new(false);
+    let search_error = RwSignal::new(None::<String>);
+    let search_note = RwSignal::new(None::<String>);
+    let search_results = RwSignal::new(Vec::<SearchResult>::new());
+    let selected_result = RwSignal::new(None::<usize>);
+    let position_busy = RwSignal::new(false);
+    let position_note = RwSignal::new(None::<String>);
+
+    let do_search = move || {
+        if search_busy.get_untracked() {
+            return;
+        }
+        let query = search_query.get_untracked().trim().to_owned();
+        if query.is_empty() || query.chars().count() > 200 {
+            search_error.set(Some("请输入有效地点".to_owned()));
+            return;
+        }
+        search_busy.set(true);
+        search_error.set(None);
+        search_note.set(None);
+        position_note.set(None);
+        search_results.set(Vec::new());
+        selected_result.set(None);
+        spawn_local(async move {
+            match post_value("/api/search", json!({"query": query}).to_string()).await {
+                Ok(value) => {
+                    search_busy.set(false);
+                    let results: Vec<SearchResult> = value
+                        .get("results")
+                        .and_then(Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|item| {
+                                    serde_json::from_value::<SearchResult>(item.clone()).ok()
+                                })
+                                .filter(|result| {
+                                    result.lat.is_finite()
+                                        && result.lng.is_finite()
+                                        && result.lat.abs() <= 90.0
+                                        && result.lng.abs() <= 180.0
+                                })
+                                .take(5)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if results.is_empty() {
+                        search_note.set(Some("没有找到匹配地点。".to_owned()));
+                    } else {
+                        if let Some(first) = results.first() {
+                            map_set_view(first.lat, first.lng, 16.0);
+                        }
+                        selected_result.set(Some(0));
+                        search_results.set(results);
+                    }
+                }
+                Err(e) => {
+                    search_busy.set(false);
+                    search_error.set(Some(e));
+                }
+            }
+        });
+    };
+
+    let select_result = move |index: usize| {
+        selected_result.set(Some(index));
+        if let Some(result) = search_results.with_untracked(|results| results.get(index).cloned()) {
+            map_set_view(result.lat, result.lng, 16.0);
+        }
+    };
+
+    let position_key = StoredValue::new(session_key.clone());
+    let do_position = move || {
+        if position_busy.get_untracked() {
+            return;
+        }
+        let Some(result) = selected_result
+            .get_untracked()
+            .and_then(|index| search_results.with_untracked(|results| results.get(index).cloned()))
+        else {
+            search_error.set(Some("请先搜索并选择地点".to_owned()));
+            return;
+        };
+        let key = position_key.get_value();
+        position_busy.set(true);
+        search_error.set(None);
+        position_note.set(None);
+        spawn_local(async move {
+            match post_value(
+                &format!("/api/fleet/{key}/position"),
+                json!({"lat": result.lat, "lng": result.lng}).to_string(),
+            )
+            .await
+            {
+                Ok(_) => {
+                    position_busy.set(false);
+                    position_note.set(Some(format!("已定位到 {}", result.name)));
+                    refresh_fleet(fleet, fleet_error);
+                }
+                Err(e) => {
+                    position_busy.set(false);
+                    search_error.set(Some(e));
+                }
+            }
+        });
+    };
+
+    let do_undo = move |_| {
+        let mut previous = None;
+        history.update(|stack| previous = stack.pop());
+        if let Some(previous) = previous {
+            points.set(previous);
+            if let Err(e) = map_set_route(&points.get_untracked()) {
+                editor_error.set(Some(e));
+            }
+            editor_note.set(None);
+        }
+    };
+
+    let do_clear = move |_| {
+        if !points.with_untracked(|route| route.is_empty()) {
+            snapshot_route(points, history);
+        }
+        points.set(Vec::new());
+        if let Err(e) = map_set_route(&[]) {
+            editor_error.set(Some(e));
+        }
+        editor_note.set(None);
+    };
+
+    let save_key = session_key.clone();
+    let do_save = move |_| {
+        let route = points.get_untracked();
+        if route.len() < 2 {
+            editor_error.set(Some("保存路线至少需要 2 个点".to_owned()));
+            return;
+        }
+        let route_name = name.get_untracked();
+        let key = save_key.clone();
+        busy.set(true);
+        editor_error.set(None);
+        editor_note.set(None);
+        spawn_local(async move {
+            let body = json!({"points": route, "name": route_name}).to_string();
+            match post_value(&format!("/api/fleet/{key}/route"), body).await {
+                Ok(_) => {
+                    busy.set(false);
+                    editor_note.set(Some(format!("已保存到会话 {key}")));
+                    refresh_fleet(fleet, fleet_error);
+                }
+                Err(e) => {
+                    busy.set(false);
+                    editor_error.set(Some(e));
+                }
+            }
+        });
+    };
+
+    let do_export = move |_| {
+        let route = points.get_untracked();
+        if route.is_empty() {
+            editor_error.set(Some("没有可导出的点".to_owned()));
+            return;
+        }
+        let route_name = name.get_untracked();
+        let filename = format!("{}.gpx", safe_filename(&route_name));
+        let document = gpx_text(&route_name, &route);
+        match download_text(&filename, "application/gpx+xml", &document) {
+            Ok(()) => {
+                editor_error.set(None);
+                editor_note.set(Some(format!("已导出 {filename}")));
+            }
+            Err(e) => editor_error.set(Some(e)),
+        }
+    };
+
+    let import_key = session_key.clone();
+    let on_import = move |ev: leptos::ev::Event| {
+        let Some(input) = ev
+            .target()
+            .and_then(|target| target.dyn_into::<web_sys::HtmlInputElement>().ok())
+        else {
+            return;
+        };
+        let Some(file) = input.files().and_then(|files| files.item(0)) else {
+            return;
+        };
+        input.set_value("");
+        let file_name = file.name();
+        let key = import_key.clone();
+        busy.set(true);
+        editor_error.set(None);
+        editor_note.set(None);
+        spawn_local(async move {
+            let outcome: Result<ImportedRoute, String> = async {
+                let text = match JsFuture::from(file.text()).await {
+                    Ok(value) => value.as_string().unwrap_or_default(),
+                    Err(e) => return Err(format!("读取文件失败: {e:?}")),
+                };
+                let value = post_value(
+                    &format!("/api/fleet/{key}/import"),
+                    json!({"gpx": text, "name": file_name}).to_string(),
+                )
+                .await?;
+                serde_json::from_value(value).map_err(|e| format!("导入响应解析失败: {e}"))
+            }
+            .await;
+            busy.set(false);
+            match outcome {
+                Ok(imported) => {
+                    let imported_points: Vec<PointData> = imported
+                        .points
+                        .into_iter()
+                        .map(|point| PointData {
+                            lat: point.lat,
+                            lng: point.lng,
+                        })
+                        .collect();
+                    snapshot_route(points, history);
+                    points.set(imported_points);
+                    set_name.set(imported.name);
+                    if let Err(e) = map_set_route_fit(&points.get_untracked()) {
+                        editor_error.set(Some(e));
+                    } else {
+                        editor_note.set(Some("已载入 GPX 点, 保存后才会下发到会话".to_owned()));
+                    }
+                }
+                Err(e) => editor_error.set(Some(e)),
+            }
+        });
+    };
+
+    view! {
+        <div class="subcard route-editor">
+            <div class="row">
+                <strong>"路线编辑器"</strong>
+                <span class="muted small">{move || format!("{} 点", points.get().len())}</span>
+                <span class="muted small">{move || format!("历史 {} 步", history.get().len())}</span>
+                <button
+                    class="secondary"
+                    on:click=move |_| {
+                        map_destroy();
+                        open.set(false);
+                    }
+                >
+                    "收起"
+                </button>
+            </div>
+
+            <div class="map" id=div_id.clone()></div>
+
+            <Show when=move || map_error.get().is_some()>
+                <p class="err small">{move || map_error.get().unwrap_or_default()}</p>
+            </Show>
+            <p class="muted small map-hint">
+                "左键点击地图加点 · 拖动圆点移动 · 右键圆点删除"
+            </p>
+
+            <div class="row search-row">
+                <input
+                    class="search-input"
+                    type="text"
+                    placeholder="搜索地点 (Enter)"
+                    bind:value=(search_query, set_search_query)
+                    on:keydown=move |ev: leptos::ev::KeyboardEvent| {
+                        if ev.key() == "Enter" {
+                            do_search();
+                        }
+                    }
+                />
+                <button
+                    class="secondary"
+                    on:click=move |_| do_search()
+                    disabled=move || search_busy.get()
+                >
+                    {move || if search_busy.get() { "搜索中…" } else { "搜索" }}
+                </button>
+            </div>
+            <Show when=move || search_error.get().is_some()>
+                <p class="err small">{move || search_error.get().unwrap_or_default()}</p>
+            </Show>
+            <Show when=move || search_note.get().is_some()>
+                <p class="muted small">{move || search_note.get().unwrap_or_default()}</p>
+            </Show>
+            <Show when=move || !search_results.get().is_empty()>
+                <div class="search-results-wrap">
+                    <div class="row">
+                        <span class="muted small">
+                            {move || format!("搜索结果 ({})", search_results.get().len())}
+                        </span>
+                        <button
+                            class="secondary"
+                            on:click=move |_| do_position()
+                            disabled=move || position_busy.get()
+                        >
+                            "定位到此处"
+                        </button>
+                        <Show when=move || position_busy.get()>
+                            <span class="muted small">"定位中…"</span>
+                        </Show>
+                    </div>
+                    <ul class="search-results">
+                        {move || {
+                            search_results
+                                .get()
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, result)| {
+                                    view! {
+                                        <li>
+                                            <button
+                                                class="search-item"
+                                                class:selected=move || {
+                                                    selected_result.get() == Some(index)
+                                                }
+                                                on:click=move |_| select_result(index)
+                                            >
+                                                {result.name.clone()}
+                                            </button>
+                                        </li>
+                                    }
+                                })
+                                .collect_view()
+                        }}
+                    </ul>
+                </div>
+            </Show>
+            <Show when=move || position_note.get().is_some()>
+                <p class="note-ok">{move || position_note.get().unwrap_or_default()}</p>
+            </Show>
+
+            <div class="row">
+                <label>
+                    "路线名 "
+                    <input type="text" placeholder="route" bind:value=(name, set_name) />
+                </label>
+                <button
+                    on:click=do_save
+                    disabled=move || busy.get() || points.get().len() < 2
+                >
+                    "保存到会话"
+                </button>
+                <button
+                    class="secondary"
+                    on:click=do_undo
+                    disabled=move || history.get().is_empty()
+                >
+                    "撤销"
+                </button>
+                <button
+                    class="secondary"
+                    on:click=do_clear
+                    disabled=move || points.get().is_empty()
+                >
+                    "清空"
+                </button>
+                <button
+                    class="secondary"
+                    on:click=do_export
+                    disabled=move || points.get().is_empty()
+                >
+                    "导出 GPX"
+                </button>
+                <label class="file">
+                    "导入 GPX (仅载入)"
+                    <input type="file" accept=".gpx" on:change=on_import />
+                </label>
+            </div>
+
+            <Show when=move || busy.get()>
+                <span class="muted small">"处理中…"</span>
+            </Show>
+            <Show when=move || editor_error.get().is_some()>
+                <p class="err">{move || editor_error.get().unwrap_or_default()}</p>
+            </Show>
+            <Show when=move || editor_note.get().is_some()>
+                <p class="note-ok">{move || editor_note.get().unwrap_or_default()}</p>
+            </Show>
+        </div>
+    }
+}
+
+// ---------- 步频计算器 (任务 C) ----------
+
+fn stored_height() -> String {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item("runst_height_cm").ok().flatten())
+        .filter(|value| value.parse::<f64>().is_ok_and(|height| height > 0.0))
+        .unwrap_or_else(|| "175".to_owned())
+}
+
+fn store_height(value: &str) {
+    if value.parse::<f64>().is_ok_and(|height| height > 0.0) {
+        if let Some(storage) =
+            web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+        {
+            let _ = storage.set_item("runst_height_cm", value);
+        }
+    }
+}
+
+/// 默认速度: 会话 status.speed_kmh → 登记表匹配行 → 13.33。
+fn session_default_speed(fleet: &Option<FleetData>, key: &str) -> f64 {
+    let Some(data) = fleet else {
+        return 13.33;
+    };
+    let Some(session) = data.sessions.iter().find(|session| session.key == key) else {
+        return 13.33;
+    };
+    if session.status.speed_kmh > 0.0 && session.status.speed_kmh.is_finite() {
+        return session.status.speed_kmh;
+    }
+    let udid = session.status.udid.as_deref().unwrap_or("");
+    if !udid.is_empty() {
+        if let Some(row) = data
+            .registry
+            .iter()
+            .find(|row| row.serial == udid || (!row.wifi.is_empty() && row.wifi == udid))
+        {
+            if row.speed_kmh > 0.0 && row.speed_kmh.is_finite() {
+                return row.speed_kmh;
+            }
+        }
+    }
+    13.33
+}
+
+#[component]
+fn CadenceCalculator(
+    session_key: String,
+    fleet: RwSignal<Option<FleetData>>,
+    fleet_error: RwSignal<Option<String>>,
+) -> impl IntoView {
+    let initial_speed = fleet.with_untracked(|data| session_default_speed(data, &session_key));
+    let (speed, set_speed) = signal(format!("{initial_speed:.2}"));
+    let (lateral, set_lateral) = signal("1.5".to_owned());
+    let (height, set_height) = signal(stored_height());
+    let busy = RwSignal::new(false);
+    let calc_error = RwSignal::new(None::<String>);
+    let apply_note = RwSignal::new(None::<String>);
+    let key_sv = StoredValue::new(session_key.clone());
+
+    // cadence = round(speed*1000/60/(height/100) * (1 + lateral/50)), clamp 80..220
+    let calc = Memo::new(move |_| {
+        let speed: f64 = speed.get().trim().parse().ok()?;
+        let lateral: f64 = lateral.get().trim().parse().ok()?;
+        let height: f64 = height.get().trim().parse().ok()?;
+        if !speed.is_finite() || !lateral.is_finite() || !height.is_finite() {
+            return None;
+        }
+        if speed <= 0.0 || lateral < 0.0 || height <= 0.0 {
+            return None;
+        }
+        let raw = speed * 1000.0 / 60.0 / (height / 100.0) * (1.0 + lateral / 50.0);
+        if !raw.is_finite() {
+            return None;
+        }
+        let cadence = raw.round().clamp(80.0, 220.0);
+        let stride = speed * 1000.0 / 60.0 / cadence;
+        Some((cadence as u32, stride))
+    });
+
+    let do_apply = move |_| {
+        let Some((cadence, _)) = calc.get_untracked() else {
+            calc_error.set(Some("请输入有效的速度/横摆/身高".to_owned()));
+            return;
+        };
+        store_height(&height.get_untracked());
+        let key = key_sv.get_value();
+        busy.set(true);
+        calc_error.set(None);
+        apply_note.set(None);
+        spawn_local(async move {
+            match post_value(
+                &format!("/api/fleet/{key}/step-cadence"),
+                json!({"cadence": cadence}).to_string(),
+            )
+            .await
+            {
+                Ok(_) => {
+                    busy.set(false);
+                    apply_note.set(Some(format!("已应用步频 {cadence} 步/分")));
+                    refresh_fleet(fleet, fleet_error);
+                }
+                Err(e) => {
+                    busy.set(false);
+                    calc_error.set(Some(e));
+                }
+            }
+        });
+    };
+
+    view! {
+        <div class="subcard">
+            <p class="muted small">"步频计算器"</p>
+            <div class="calc-row">
+                <label>
+                    "速度 km/h "
+                    <input type="number" step="0.01" bind:value=(speed, set_speed) />
+                </label>
+                <label>
+                    "横摆 m "
+                    <input type="number" step="0.1" bind:value=(lateral, set_lateral) />
+                </label>
+                <label>
+                    "身高 cm "
+                    <input
+                        type="number"
+                        step="1"
+                        bind:value=(height, set_height)
+                        on:change=move |_| store_height(&height.get_untracked())
+                    />
+                </label>
+            </div>
+            <div class="calc-row">
+                <span class="calc-result">
+                    {move || match calc.get() {
+                        Some((cadence, stride)) => {
+                            format!("步频 {cadence} 步/分 · 步幅 {stride:.2} m")
+                        }
+                        None => "—".to_owned(),
+                    }}
+                </span>
+                <button
+                    class="secondary"
+                    on:click=do_apply
+                    disabled=move || busy.get() || calc.get().is_none()
+                >
+                    "应用"
+                </button>
+                <Show when=move || busy.get()>
+                    <span class="muted small">"写入中…"</span>
+                </Show>
+            </div>
+            <Show when=move || calc_error.get().is_some()>
+                <p class="err">{move || calc_error.get().unwrap_or_default()}</p>
+            </Show>
+            <Show when=move || apply_note.get().is_some()>
+                <p class="note-ok">{move || apply_note.get().unwrap_or_default()}</p>
+            </Show>
+        </div>
+    }
+}
+
+// ---------- 登记表编辑 (任务 C) ----------
+
+fn update_registry_field(
+    event: leptos::ev::Event,
+    id: u64,
+    dirty: RwSignal<bool>,
+    rows: RwSignal<Vec<RegistryEditRow>>,
+    field: fn(&mut RegistryEditRow) -> &mut String,
+) {
+    let value = event_target_value(&event);
+    dirty.set(true);
+    rows.update(|rows| {
+        if let Some(row) = rows.iter_mut().find(|row| row.id == id) {
+            *field(row) = value;
+        }
+    });
+}
+
+#[component]
+fn RegistryEditor(
+    fleet: RwSignal<Option<FleetData>>,
+    fleet_error: RwSignal<Option<String>>,
+) -> impl IntoView {
+    let edit_rows = RwSignal::new(Vec::<RegistryEditRow>::new());
+    let dirty = RwSignal::new(false);
+    let loaded = RwSignal::new(false);
+    let next_id = RwSignal::new(1u64);
+    let saving = RwSignal::new(false);
+    let save_error = RwSignal::new(None::<String>);
+    let save_note = RwSignal::new(None::<String>);
+
+    let alloc_id = move || {
+        let id = next_id.get_untracked();
+        next_id.set(id + 1);
+        id
+    };
+
+    // 只在首次拿到 fleet 时载入 (之后不覆盖用户编辑; 保存响应会重建缓冲)。
+    Effect::new(move |_| {
+        if loaded.get() {
+            return;
+        }
+        let Some(rows) = fleet.with(|data| data.as_ref().map(|data| data.registry.clone())) else {
+            return;
+        };
+        let mut built = Vec::with_capacity(rows.len());
+        for row in &rows {
+            built.push(RegistryEditRow::from_source(row, alloc_id()));
+        }
+        edit_rows.set(built);
+        loaded.set(true);
+    });
+
+    let do_add = move |_| {
+        let max_port = edit_rows.with_untracked(|rows| {
+            rows.iter()
+                .filter_map(|row| row.port.trim().parse::<u16>().ok())
+                .max()
+                .unwrap_or(8763)
+        });
+        let port = max_port.saturating_add(1).max(8764);
+        let id = next_id.get_untracked();
+        next_id.set(id + 1);
+        edit_rows.update(|rows| rows.push(RegistryEditRow::new_row(id, port)));
+        dirty.set(true);
+        save_note.set(None);
+    };
+
+    let remove_row = move |id: u64| {
+        edit_rows.update(|rows| rows.retain(|row| row.id != id));
+        dirty.set(true);
+        save_note.set(None);
+    };
+
+    let do_save = move |_| {
+        let rows = edit_rows.get_untracked();
+        let mut devices = serde_json::Map::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for (index, row) in rows.iter().enumerate() {
+            let line = index + 1;
+            let alias = row.alias.trim();
+            if alias.is_empty() {
+                save_error.set(Some(format!("第 {line} 行 alias 为空")));
+                return;
+            }
+            if alias.starts_with('_') {
+                save_error.set(Some(format!(
+                    "第 {line} 行 alias 不能以 _ 开头 (保留元数据)"
+                )));
+                return;
+            }
+            if !seen.insert(alias.to_owned()) {
+                save_error.set(Some(format!("alias 重复: {alias}")));
+                return;
+            }
+            let port: u16 = match row.port.trim().parse() {
+                Ok(port) if port > 0 => port,
+                _ => {
+                    save_error.set(Some(format!("第 {line} 行 port 非法 (1..65535)")));
+                    return;
+                }
+            };
+            let cadence: u32 = match row.cadence.trim().parse() {
+                Ok(cadence) => cadence,
+                Err(_) => {
+                    save_error.set(Some(format!("第 {line} 行 cadence 非法")));
+                    return;
+                }
+            };
+            let speed_kmh: f64 = match row.speed_kmh.trim().parse::<f64>() {
+                Ok(speed) if speed.is_finite() && speed > 0.0 => speed,
+                _ => {
+                    save_error.set(Some(format!("第 {line} 行 speed_kmh 非法")));
+                    return;
+                }
+            };
+            let mode = row.mode.trim();
+            if !matches!(mode, "testprovider" | "settings" | "auto") {
+                save_error.set(Some(format!("第 {line} 行 mode 非法")));
+                return;
+            }
+            devices.insert(
+                alias.to_owned(),
+                json!({
+                    "serial": row.serial.trim(),
+                    "wifi": row.wifi.trim(),
+                    "port": port,
+                    "mode": mode,
+                    "cadence": cadence,
+                    "speed_kmh": speed_kmh,
+                    "face": row.face.trim(),
+                    "jrdevice": row.jrdevice.trim(),
+                }),
+            );
+        }
+
+        let body = json!({"devices": Value::Object(devices)}).to_string();
+        saving.set(true);
+        save_error.set(None);
+        save_note.set(None);
+        spawn_local(async move {
+            match post_value("/api/registry", body).await {
+                Ok(value) => {
+                    saving.set(false);
+                    // 用服务端 normalize 后的 devices 重建, 避免等待下一轮轮询。
+                    if let Some(devices) = value.get("devices").and_then(Value::as_object) {
+                        let mut built: Vec<RegistryEditRow> = Vec::with_capacity(devices.len());
+                        for (alias, entry) in devices {
+                            let Ok(mut row) = serde_json::from_value::<RegistryRow>(entry.clone())
+                            else {
+                                continue;
+                            };
+                            row.alias = alias.clone();
+                            let id = next_id.get_untracked();
+                            next_id.set(id + 1);
+                            built.push(RegistryEditRow::from_source(&row, id));
+                        }
+                        edit_rows.set(built);
+                    }
+                    dirty.set(false);
+                    save_note.set(Some("登记表已保存 (后端自动备份)".to_owned()));
+                    refresh_fleet(fleet, fleet_error);
+                }
+                Err(e) => {
+                    saving.set(false);
+                    save_error.set(Some(e));
+                }
+            }
+        });
+    };
+
+    view! {
+        <div class="table-scroll">
+            <table class="reg-table">
+                <thead>
+                    <tr>
+                        <th>"alias"</th>
+                        <th>"serial"</th>
+                        <th>"wifi"</th>
+                        <th>"port"</th>
+                        <th>"mode"</th>
+                        <th>"cadence"</th>
+                        <th>"speed_kmh"</th>
+                        <th>"face"</th>
+                        <th>"jrdevice"</th>
+                        <th>"操作"</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <For
+                        each=move || edit_rows.get()
+                        key=|row| row.id
+                        children=move |row| {
+                            let id = row.id;
+                            let alias_editable = row.is_new;
+                            let mode = row.mode.clone();
+                            let selected_tp = mode == "testprovider";
+                            let selected_settings = mode == "settings";
+                            let selected_auto = mode == "auto";
+                            view! {
+                                <tr>
+                                    <td>
+                                        {if alias_editable {
+                                            view! {
+                                                <input
+                                                    class="reg-input mono"
+                                                    value=row.alias.clone()
+                                                    on:input=move |ev| update_registry_field(
+                                                        ev, id, dirty, edit_rows, |row| &mut row.alias,
+                                                    )
+                                                />
+                                            }
+                                                .into_any()
+                                        } else {
+                                            view! { <span class="mono">{row.alias.clone()}</span> }
+                                                .into_any()
+                                        }}
+                                    </td>
+                                    <td>
+                                        <input
+                                            class="reg-input mono"
+                                            value=row.serial.clone()
+                                            on:input=move |ev| update_registry_field(
+                                                ev, id, dirty, edit_rows, |row| &mut row.serial,
+                                            )
+                                        />
+                                    </td>
+                                    <td>
+                                        <input
+                                            class="reg-input mono"
+                                            value=row.wifi.clone()
+                                            on:input=move |ev| update_registry_field(
+                                                ev, id, dirty, edit_rows, |row| &mut row.wifi,
+                                            )
+                                        />
+                                    </td>
+                                    <td>
+                                        <input
+                                            type="number"
+                                            value=row.port.clone()
+                                            on:input=move |ev| update_registry_field(
+                                                ev, id, dirty, edit_rows, |row| &mut row.port,
+                                            )
+                                        />
+                                    </td>
+                                    <td>
+                                        <select on:change=move |ev| update_registry_field(
+                                            ev, id, dirty, edit_rows, |row| &mut row.mode,
+                                        )>
+                                            <option value="testprovider" selected=selected_tp>
+                                                "testprovider"
+                                            </option>
+                                            <option value="settings" selected=selected_settings>
+                                                "settings"
+                                            </option>
+                                            <option value="auto" selected=selected_auto>
+                                                "auto"
+                                            </option>
+                                        </select>
+                                    </td>
+                                    <td>
+                                        <input
+                                            type="number"
+                                            value=row.cadence.clone()
+                                            on:input=move |ev| update_registry_field(
+                                                ev, id, dirty, edit_rows, |row| &mut row.cadence,
+                                            )
+                                        />
+                                    </td>
+                                    <td>
+                                        <input
+                                            type="number"
+                                            step="0.01"
+                                            value=row.speed_kmh.clone()
+                                            on:input=move |ev| update_registry_field(
+                                                ev, id, dirty, edit_rows, |row| &mut row.speed_kmh,
+                                            )
+                                        />
+                                    </td>
+                                    <td>
+                                        <input
+                                            class="reg-input mono"
+                                            value=row.face.clone()
+                                            on:input=move |ev| update_registry_field(
+                                                ev, id, dirty, edit_rows, |row| &mut row.face,
+                                            )
+                                        />
+                                    </td>
+                                    <td>
+                                        <input
+                                            class="reg-input mono"
+                                            value=row.jrdevice.clone()
+                                            on:input=move |ev| update_registry_field(
+                                                ev, id, dirty, edit_rows, |row| &mut row.jrdevice,
+                                            )
+                                        />
+                                    </td>
+                                    <td class="actions">
+                                        <button
+                                            class="danger"
+                                            on:click=move |_| remove_row(id)
+                                        >
+                                            "删除"
+                                        </button>
+                                    </td>
+                                </tr>
+                            }
+                        }
+                    />
+                </tbody>
+            </table>
+        </div>
+
+        <div class="controls">
+            <button class="secondary" on:click=do_add disabled=move || saving.get()>
+                "新增一行"
+            </button>
+            <button on:click=do_save disabled=move || saving.get()>
+                "保存登记表"
+            </button>
+            <Show when=move || saving.get()>
+                <span class="muted small">"保存中…"</span>
+            </Show>
+            <Show when=move || dirty.get()>
+                <span class="muted small">"有未保存修改"</span>
+            </Show>
+            <span class="muted small">{move || format!("{} 行", edit_rows.get().len())}</span>
+        </div>
+
+        <Show when=move || save_error.get().is_some()>
+            <p class="err">{move || save_error.get().unwrap_or_default()}</p>
+        </Show>
+        <Show when=move || save_note.get().is_some()>
+            <p class="note-ok">{move || save_note.get().unwrap_or_default()}</p>
+        </Show>
     }
 }
 
@@ -912,7 +2549,8 @@ fn WifiCard(
     };
 
     let do_pair = move |_| {
-        let body = json!({"address": addr_sv.get_value(), "code": code.get_untracked()}).to_string();
+        let body =
+            json!({"address": addr_sv.get_value(), "code": code.get_untracked()}).to_string();
         busy.set(true);
         card_error.set(None);
         spawn_local(async move {
