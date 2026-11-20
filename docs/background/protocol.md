@@ -243,3 +243,26 @@ pct 3.0 / lateral 1.5 / period 10.0 / loop true / seed 14。
   "remove-test-provider 清 lastKnown → 探测返回 false" 的规避技巧 (mock_gps.py:1-20)
 - stride_sync.py: `cadence = speed_kmh×1000/60 / (stride_cm/100)` (stride_sync.py:53);
   pg_sensor.js 卡片在同式上叠加 `×(1 + lateral_variation_m/50)` 摆动增益 (pg_sensor.js:39-47)
+
+## 8. M2 多设备 API (runst 扩展, 2026-11-19 实现)
+
+> RS 无此层 — 这是 runst 单守护进程多设备的扩展面。M1 的 RS 兼容端点保留,
+> 绑定 `fleet.active_key()` (最近一次成功连接的会话; 无则 400 `{"error":"no active device"}`)。
+
+- `GET /api/fleet` → `{active, sessions:[{key, status(RS DTO)}], discovered:[{udid,platform,type}], registry:[条目], guards:{key:report}}`
+- `POST /api/fleet/connect {platform:"android", udid?|address?, android_options?}` → `{key, status}`;
+  同 key 或同物理设备 (通道实际 serial) 的第二个会话 400 `already has an active session`
+- `POST /api/fleet/{key}/disconnect` → `{ok:true}` (幂等, 同时停守卫)
+- `POST /api/fleet/{key}/{start|pause|stop|position|route}` → **直接返回该会话 status DTO**
+  (RS finish 语义; 与 connect 的 {key,status} 包装不同 — 前端只需成功后刷新 fleet)
+- `POST /api/fleet/{key}/import {gpx,name?}` → `{points:[{lat,lng}],name}`
+- `POST /api/fleet/{key}/face {filename,data_b64}` → `{ok,detail}`; body 上限 30MB
+  (WebUI main.py:357-359; RS 端点仍 2.5MB), 解码后 1KB~20MB 校验
+- `POST /api/fleet/{key}/step-cadence {cadence 80..220}` → 写 jrstep_cadence+jrstep_on=1
+- `POST /api/fleet/{key}/guard-start|guard-stop` → `{ok, report}` (uiautomator 守卫任务)
+- `POST /api/fleet/prepare {serial}` → playing/paused 冲突 409 → `{steps:[{step,ok,detail}]}`
+- `POST /api/fleet/onboard {serial}` → 10 步接入状态机 `{steps, done, manual}`;
+  人工节点: 授权弹窗 / 华为指纹装包 / 登录 (jrdiag) / (可选) 选图
+- `GET|POST /api/registry` → devices.json (jr-registry 校验 + 备份轮换)
+
+看门狗 (D8-A): 每会话 error 态自动重连+续跑, 退避 2/5/10s, 预算 3 次后停手等人工。
