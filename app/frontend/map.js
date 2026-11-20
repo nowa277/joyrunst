@@ -23,7 +23,7 @@
 (function () {
   "use strict";
 
-  var ACCENT = "#5e6ad2";
+  var ACCENT = "#ff6a1a";
   var DANGER = "#e5484d";
   var TILE_ERROR_NOTICE = 3;
 

@@ -893,6 +893,7 @@ fn App() -> impl IntoView {
 
             <header class="topbar">
                 <div class="brand">
+                    <img class="brand-icon" src="/icon-128.png" alt="" />
                     <span class="brand-mark">"runst"</span>
                     <span class="sub">"fleet"</span>
                 </div>

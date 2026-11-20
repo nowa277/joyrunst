@@ -1,7 +1,17 @@
-# M4 验收 — Linear 主题 UI + 地图一级常驻
+# M4 验收 — Ember 主题 UI + 地图一级常驻
 
-> 状态: 🚧 实施中 (2026-11-20)。设计基准: `docs/design/DESIGN.md`。
-> 本轮范围: UI 重构 + 地图常驻（cron/额度/历史/账号留到下一轮）。
+> 状态: ✅ Wave 1 完成 (2026-11-20)。设计基准: `docs/design/DESIGN.md` §8 Ember。
+> 本轮范围: 图标/UI 重构 + 地图常驻（cron/额度/历史/账号留到下一轮）。
+
+## 0. 应用图标
+
+- 用户选定图标（橙色齿轮 + 米白疾跑弧线 + 暖黑底）已生成 Tauri 全套：
+  `app/src-tauri/icons/{32x32,64x64,128x128,128x128@2x,icon.png,icon.ico,icon.icns}`;
+  `tauri.conf.json` bundle.icon 已列全。
+- 32/64px 仍可辨认（橙色齿轮 + 米白弧线）；速度细线在 32px 自然弱化。
+- 前端品牌区使用 `app/frontend/icon-128.png`（22px 圆角）与 favicon。
+- UI 切换为图标同源 Ember 配色（DESIGN §8）：暖黑、橙红 CTA/路线、米白文字、
+  卡片顶部高光、主按钮渐变+轻光；布局/发丝线保持 Linear 结构。
 
 ## 1. 范围与判据
 
@@ -13,7 +23,7 @@
 | 草稿 | 无会话 `runst-draft-v1:__unbound__`；有会话 `runst-draft-v1:<key>`；reload 恢复；切换会话不串写 |
 | GPX | 导入（任意状态，走无状态 `/api/import`）；导出 8 位小数、单 `.gpx` 后缀 |
 | 深色瓦片 | OSM + 反色滤镜深色化（CARTO 需 API key，弃用）；瓦片失败提示；断网显示 `offline-note` 不崩 |
-| 视觉 | Linear token：近黑画布/四级表面/发丝线/单一薰衣草蓝/Inter 字体栈；无渐变/发光/白底页面 |
+| 视觉 | Ember 主题（图标驱动）：暖黑/橙红强调/米白文字/发丝线；主按钮渐变+轻光；无大面积渐变/白底 |
 | 布局 | 顶栏 56px + 左 rail 300px + 地图 + 会话详情；≥980px 分栏，<980px 上下；地图 ≥45vh |
 | 回归 | `tests/gui` 全套 13+3 项 PASS（连接/编辑/草稿/保存/GPX/搜索/开跑/停止/日志/步频/登记表/负例 + 无会话/切换/离线） |
 | 真机 | 华为连接后地图可见、保存路线、一键开跑/停止、feed 0→1→0 |
@@ -41,7 +51,8 @@ cd tests/gui && npm install && npm test    # 需 app:8820 + trunk serve:1420 + �
 
 ## 4. 功能回归 (tests/gui)
 
-运行结果: **15 PASS / 0 FAIL / 1 SKIP**（`/tmp/m4gui-test/results.json`）。
+运行结果: **15 PASS / 0 FAIL / 1 SKIP**（`/tmp/m4gui-test-ember/results.json`）；
+Ember 主题 + 图标落地后**整套复跑同样 15 PASS / 0 FAIL / 1 SKIP**。
 SKIP = 会话切换（当前只有一台华为；播放点清理已在停止用例验证）。
 
 | # | 用例 | 结果 | 备注 |
