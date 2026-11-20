@@ -76,8 +76,32 @@ cargo run -p jr-server --example mock_server   # curl 冒烟: fleet/run/stop-pip
 
 ## 4. 验收记录
 
-| 项 | 设备 | 结果 | 备注 |
-|---|---|---|---|
-| (待填) | | | |
+### 4.1 真机 API / 流水线 (华为 CDY-AN00, 2026-11-20)
 
-> 真机验收由用户执行/在场时进行; 不造假绿。失败项贴原始输出。
+第 1 轮 20 项: 16 PASS, 4 问题; 修复后回归 **全部 PASS** (含崩溃续跑)。
+设备: `MKB4C20611016287` (settings 通道); 屏幕全程熄灭, 蓝点截图项 SKIP,
+注入以 `jrpos` 8 位小数连续变化为实证。
+
+| 项 | 结果 | 备注 |
+|---|---|---|
+| 接入 10 步 / registry 回写 / mode=settings | ✅ | done=true, 唯一人工项=登录检查 |
+| GPX 导入/路线/播放/暂停/停止 + 注入实证 | ✅ | jrpos 3s 间隔变化; stop 后 feed=0/null |
+| playing 锁定 (route/settings 400) | ✅ | settings 走新增 per-key 端点 |
+| 一键 run / stop-pipeline (confirm 409) | ✅ | steps 全绿; 14 步含 preset 子步 |
+| 每设备流水线互斥 | ✅ | 并发第二个 400「正在执行中」 |
+| 守卫 start/stop + fleet.json 台账 | ✅ | guard 随恢复重拉 |
+| 步频 150↔131 + registry 同步 | ✅ | 修复后回归通过 |
+| 人脸直传 + registry.face 回写 | ✅ | 设备 face_use.jpg 448434 B |
+| device-log | ✅ | jrpatch.log tail 20 行 |
+| 崩溃恢复 (kill -9 → 重启) | ✅ | `playing:true` 快照 → 自动续跑 + 守卫恢复 |
+| wifi-enable | ✅ | 修复 adbd 重启窗口后 1.1s 返回地址; address 重连 ready |
+| 安全/契约负例 (Host/Origin/DOCTYPE/范围/重复连接) | ✅ | 文案与 RS 一致 |
+| 地点搜索 (真实 Nominatim) | ✅ | 5 条结果; 空/超长 400 |
+| registry 往返 + 自动备份 | ✅ | 内容等价, bak 轮换 |
+
+### 4.2 桌面 GUI (headless Chrome + 真实后端)
+
+> 进行中 — 待 GUI 测试代理报告后补录 (地图编辑/草稿/搜索/一键 confirm/日志/
+> 步频/登记表)。
+
+> 真机验收由用户在场/授权执行; 不造假绿。失败项贴原始输出。
