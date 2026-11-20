@@ -28,9 +28,18 @@ module.exports = {
     if (registryVisible) {
       registryText = await row.innerText();
       const serialColumn = await lib.registryColumnIndex(page, "serial");
+      const wifiColumn = await lib.registryColumnIndex(page, "wifi");
       if (serialColumn >= 0) {
         const serialValue = await lib.cellValue(lib.registryCell(row, serialColumn));
-        registrySerialMatch = serialValue === cfg.serial;
+        const wifiValue =
+          wifiColumn >= 0
+            ? await lib.cellValue(lib.registryCell(row, wifiColumn))
+            : "";
+        // USB serial 或 WiFi 地址都可能作为测试目标 (RUNST_SERIAL)。
+        registrySerialMatch =
+          serialValue === cfg.serial ||
+          wifiValue === cfg.serial ||
+          registryText.includes(cfg.serial);
       }
     }
     await lib.closeRegistry(page);

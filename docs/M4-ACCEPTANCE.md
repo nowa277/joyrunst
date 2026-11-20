@@ -18,6 +18,10 @@
   accent #e55306），地图亮色 OSM 原色，深色滤镜仅暗色生效。
 - UI 切换为图标同源 Ember 配色：暖黑、橙红 CTA/路线、米白文字、
   卡片顶部高光、主按钮渐变+轻光；布局/发丝线保持 Linear 结构。
+- **入口去重与文件反馈 (2026-11-20 真机使用反馈)**：会话卡移除重复的
+  「导入 GPX (本会话)」，地图工具栏是唯一路线导入入口；人脸上传为会话卡唯一入口。
+  文件选择改为自定义按钮 + 文件名展示（不再出现 "No file selected"），导入/上传
+  成功均有明确提示；原生 input 每次读取后清空，允许重复选择同一文件。
 
 ## 1. 范围与判据
 
@@ -59,9 +63,9 @@ cd tests/gui && npm install && npm test    # 需 app:8820 + trunk serve:1420 + �
 
 ## 4. 功能回归 (tests/gui)
 
-运行结果: **16 PASS / 0 FAIL / 1 SKIP**（`/tmp/m4gui-test-final/results.json`）；
-Ember 主题 + 图标落地后整套复跑 15 PASS/0 FAIL/1 SKIP，加入明暗主题用例后
-最终 **16 PASS / 0 FAIL / 1 SKIP**。
+运行结果: **16 PASS / 0 FAIL / 1 SKIP**（`/tmp/m4gui-test-final2/results.json`；
+WiFi 目标 `192.168.1.173:5555`，USB 已断开）。同日之前的 USB 目标整套亦为
+16 PASS/0 FAIL/1 SKIP；入口去重 + 文件反馈修改后再次全量复跑通过。
 SKIP = 会话切换（当前只有一台华为；播放点清理已在停止用例验证）。
 
 | # | 用例 | 结果 | 备注 |

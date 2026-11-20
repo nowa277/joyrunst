@@ -99,6 +99,7 @@
 | **登记表** | 表头 `--surface-2` 12px `--ink-subtle`；行 hairline 分隔；hover `--surface-2`；serial/port/坐标等宽；不用斑马纹 |
 | **地图面板** | 一级常驻：`--surface-1` 框 + 12px 圆角 + hairline；高度 ≥ 45vh；Leaflet 控件深色化 |
 | **确认弹窗** | `--overlay` 遮罩 + `--surface-2` 面板 + 12px 圆角；主按钮 confirm / 次按钮取消；文案保留后端原文 |
+| **文件选择** | 自定义按钮 (label.file-button) + 隐藏原生 input；选择后由 `.file-name` 显示文件名，禁止出现 "No file selected"；成功后 `.note-ok` 提示文件名/数量 |
 | **空状态** | 居中 `--ink-subtle` 文案 + 一个主按钮（导入 GPX / 连接设备） |
 
 ## 5. M4 布局 (地图一级可见)

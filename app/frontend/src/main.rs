@@ -1174,6 +1174,7 @@ fn SessionCard(
 ) -> impl IntoView {
     let card_error = RwSignal::new(None::<String>);
     let card_note = RwSignal::new(None::<String>);
+    let face_filename = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let (cadence, set_cadence) = signal(String::new());
     let pipeline_steps = RwSignal::new(Vec::<StepInfo>::new());
@@ -1365,57 +1366,6 @@ fn SessionCard(
         }
     };
 
-    // GPX: 读文件 → /import → /route (都按本会话 key)。
-    let on_file = {
-        let key = session_key.clone();
-        move |ev: leptos::ev::Event| {
-            let Some(input) = ev
-                .target()
-                .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
-            else {
-                return;
-            };
-            let Some(file) = input.files().and_then(|files| files.item(0)) else {
-                return;
-            };
-            input.set_value("");
-            let file_name = file.name();
-            let key = key.clone();
-            busy.set(true);
-            card_error.set(None);
-            spawn_local(async move {
-                let outcome: Result<(), String> = async {
-                    let text = match JsFuture::from(file.text()).await {
-                        Ok(v) => v.as_string().unwrap_or_default(),
-                        Err(e) => return Err(format!("读取文件失败: {e:?}")),
-                    };
-                    let imported = post_value(
-                        &format!("/api/fleet/{key}/import"),
-                        json!({"gpx": text, "name": file_name}).to_string(),
-                    )
-                    .await?;
-                    let imported: ImportedRoute = serde_json::from_value(imported)
-                        .map_err(|e| format!("导入响应解析失败: {e}"))?;
-                    post_value(
-                        &format!("/api/fleet/{key}/route"),
-                        json!({"points": imported.points, "name": imported.name}).to_string(),
-                    )
-                    .await?;
-                    Ok(())
-                }
-                .await;
-                busy.set(false);
-                match outcome {
-                    Ok(()) => {
-                        card_error.set(None);
-                        refresh_fleet(fleet, fleet_error);
-                    }
-                    Err(e) => card_error.set(Some(e)),
-                }
-            });
-        }
-    };
-
     // 人脸: 读图片 → base64 → /face (本会话; 模块读设备侧 face_use.jpg)。
     let on_face = {
         let key = session_key.clone();
@@ -1429,11 +1379,15 @@ fn SessionCard(
             let Some(file) = input.files().and_then(|files| files.item(0)) else {
                 return;
             };
-            input.set_value("");
             let file_name = file.name();
+            // 清空原生 input 允许重复选择同一文件; 已选文件名由 .file-name 展示。
+            input.set_value("");
+            face_filename.set(Some(file_name.clone()));
+            let note_name = file_name.clone();
             let key = key.clone();
             busy.set(true);
             card_error.set(None);
+            card_note.set(None);
             spawn_local(async move {
                 let outcome: Result<(), String> = async {
                     let buffer = JsFuture::from(file.array_buffer())
@@ -1449,6 +1403,7 @@ fn SessionCard(
                 match outcome {
                     Ok(()) => {
                         card_error.set(None);
+                        card_note.set(Some(format!("已上传人脸图 {note_name}")));
                         refresh_fleet(fleet, fleet_error);
                     }
                     Err(e) => card_error.set(Some(e)),
@@ -1590,15 +1545,31 @@ fn SessionCard(
                 </ul>
             </Show>
 
-            <label class="file">
-                "导入 GPX (本会话)"
-                <input type="file" accept=".gpx" on:change=on_file />
-            </label>
-
-            <label class="file">
-                "上传人脸图 (本会话)"
-                <input type="file" accept="image/png,image/jpeg" on:change=on_face />
-            </label>
+            <div class="row file-row">
+                <label class="file-button" data-testid="face-label">
+                    "上传人脸图"
+                    <input
+                        class="visually-hidden"
+                        data-testid="face-input"
+                        type="file"
+                        accept="image/png,image/jpeg"
+                        on:click=move |ev: leptos::ev::MouseEvent| {
+                            if let Some(input) = ev
+                                .target()
+                                .and_then(|target| target.dyn_into::<web_sys::HtmlInputElement>().ok())
+                            {
+                                input.set_value("");
+                            }
+                        }
+                        on:change=on_face
+                    />
+                </label>
+                <Show when=move || face_filename.get().is_some()>
+                    <span class="file-name muted small" data-testid="face-file-name">
+                        {move || face_filename.get().unwrap_or_default()}
+                    </span>
+                </Show>
+            </div>
 
             <div class="subcard">
                 <p class="muted">{move || guard_text.get()}</p>
@@ -1812,6 +1783,7 @@ fn MapPanel(
     let busy = RwSignal::new(false);
     let editor_error = RwSignal::new(None::<String>);
     let editor_note = RwSignal::new(None::<String>);
+    let import_filename = RwSignal::new(None::<String>);
     let map_error = RwSignal::new(None::<String>);
     let tile_note = RwSignal::new(None::<String>);
     let online = RwSignal::new(true);
@@ -2085,8 +2057,11 @@ fn MapPanel(
         let Some(file) = input.files().and_then(|files| files.item(0)) else {
             return;
         };
-        input.set_value("");
         let file_name = file.name();
+        // 清空原生 input 允许重复选择同一文件; 已选文件名由 .file-name 展示。
+        input.set_value("");
+        import_filename.set(Some(file_name.clone()));
+        let note_name = file_name.clone();
         busy.set(true);
         editor_error.set(None);
         editor_note.set(None);
@@ -2116,13 +2091,16 @@ fn MapPanel(
                             lng: point.lng,
                         })
                         .collect();
+                    let count = imported_points.len();
                     snapshot_route(points, history);
                     points.set(imported_points);
                     set_name.set(imported.name);
                     if let Err(e) = map_set_route_fit(&points.get_untracked()) {
                         editor_error.set(Some(e));
                     } else {
-                        editor_note.set(Some("已载入 GPX 点, 保存后才会下发到会话".to_owned()));
+                        editor_note.set(Some(format!(
+                            "已载入 GPX 点 ({note_name}, {count} 点), 保存后才会下发到会话"
+                        )));
                     }
                 }
                 Err(e) => editor_error.set(Some(e)),
@@ -2297,15 +2275,29 @@ fn MapPanel(
                 >
                     "导出 GPX"
                 </button>
-                <label class="file">
-                    "导入 GPX (仅载入)"
+                <label class="file-button" data-testid="map-import-label">
+                    "导入 GPX"
                     <input
+                        class="visually-hidden"
                         data-testid="map-import"
                         type="file"
                         accept=".gpx"
+                        on:click=move |ev: leptos::ev::MouseEvent| {
+                            if let Some(input) = ev
+                                .target()
+                                .and_then(|target| target.dyn_into::<web_sys::HtmlInputElement>().ok())
+                            {
+                                input.set_value("");
+                            }
+                        }
                         on:change=on_import
                     />
                 </label>
+                <Show when=move || import_filename.get().is_some()>
+                    <span class="file-name muted small" data-testid="map-file-name">
+                        {move || import_filename.get().unwrap_or_default()}
+                    </span>
+                </Show>
             </div>
 
             <Show when=move || busy.get()>

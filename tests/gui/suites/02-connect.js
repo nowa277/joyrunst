@@ -67,6 +67,23 @@ module.exports = {
     const selected = await lib.selectedSessionKeys(page);
     assert.ok(selected.includes(session.key), `会话 ${session.key} 未被选中: ${JSON.stringify(selected)}`);
 
+    // 入口去重: 会话卡不再提供第二条「导入 GPX」; 地图工具栏是唯一导入入口。
+    const pageText = await page.innerText("body");
+    assert.ok(
+      !pageText.includes("导入 GPX (本会话)"),
+      "会话卡仍存在重复的「导入 GPX (本会话)」入口",
+    );
+    assert.equal(
+      await page.locator('[data-testid="map-import"]').count(),
+      1,
+      "地图导入入口数量不为 1",
+    );
+    assert.equal(
+      await page.locator('[data-testid="face-input"]').count(),
+      1,
+      "人脸文件入口数量不为 1",
+    );
+
     await lib.shot(page, "02-connect");
     return {
       status: "PASS",
