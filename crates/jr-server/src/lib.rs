@@ -19,7 +19,7 @@ mod pipeline;
 mod search;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::Ipv4Addr,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -61,6 +61,8 @@ pub struct AppState {
     face_dir: PathBuf,
     /// 地点搜索上游根地址 — 缺省 Nominatim 公网, 测试可覆盖 (本地 mock)。
     search_base: String,
+    /// 每设备流水线互斥槽 (runner.py `_lock_for`: 同一设备同时只跑一个流水线)。
+    pipeline_busy: Arc<Mutex<HashSet<String>>>,
 }
 
 /// 启动恢复时的守卫轮询间隔 — runner.py:189 / face_watch.py `--interval 1.5`。
@@ -92,7 +94,13 @@ impl AppState {
             guards,
             face_dir,
             search_base: search::NOMINATIM_BASE.to_owned(),
+            pipeline_busy: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    /// 尝试占用该设备的流水线槽位 — 已占用返回 `None` (runner.py `_lock_for`)。
+    pub(crate) fn try_pipeline_slot(&self, key: &str) -> Option<pipeline::PipelineSlot> {
+        pipeline::PipelineSlot::acquire(&self.pipeline_busy, key)
     }
 
     /// 覆盖地点搜索上游 (测试用; 例如本地 `http://127.0.0.1:PORT`)。

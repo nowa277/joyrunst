@@ -5,7 +5,12 @@
 //! confirm 语义、步骤表与容错顺序) 与 `reference/scripts/joyrun_wifi.sh --enable`。
 //! 步骤失败不中断后续步骤 (逐条 `ok=false`), 只有 start 失败才使一键开跑整体失败。
 
-use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use axum::{
     body::Bytes,
@@ -39,6 +44,36 @@ const DETAIL_LIMIT: usize = 220;
 const DEFAULT_LOG_LINES: u32 = 40;
 /// device-log 行数上限 (防御性收敛, 避免拉爆 adb 输出)。
 const MAX_LOG_LINES: u32 = 10_000;
+
+/// 流水线互斥槽 — 同一设备同时只允许一个 run/stop-pipeline (runner.py
+/// `_lock_for`/`_active` 语义); Drop 时自动释放。
+pub(crate) struct PipelineSlot {
+    busy: Arc<Mutex<HashSet<String>>>,
+    key: String,
+}
+
+impl PipelineSlot {
+    /// 尝试占用 `key`; 已被占用返回 `None`。
+    pub(crate) fn acquire(busy: &Arc<Mutex<HashSet<String>>>, key: &str) -> Option<Self> {
+        let mut set = busy.lock().expect("pipeline lock poisoned");
+        if !set.insert(key.to_owned()) {
+            return None;
+        }
+        Some(Self {
+            busy: Arc::clone(busy),
+            key: key.to_owned(),
+        })
+    }
+}
+
+impl Drop for PipelineSlot {
+    fn drop(&mut self) {
+        self.busy
+            .lock()
+            .expect("pipeline lock poisoned")
+            .remove(&self.key);
+    }
+}
 
 /// 单个流水线步骤 — 与 preset/guard 的步骤表同形。
 #[derive(Debug, Serialize)]
@@ -111,6 +146,10 @@ pub(crate) async fn post_fleet_run(
         .unwrap_or(false);
     let Some(handle) = state.fleet.get(&key) else {
         return session_not_found(&key);
+    };
+    // 每设备流水线互斥 (runner.py:141-143): 并发 run 直接 400。
+    let Some(_slot) = state.try_pipeline_slot(&key) else {
+        return ApiError::bad_request("该设备的流水线正在执行中").into_response();
     };
     let initial = handle.status();
 
@@ -280,6 +319,9 @@ pub(crate) async fn post_fleet_stop_pipeline(
         .unwrap_or(false);
     let Some(handle) = state.fleet.get(&key) else {
         return session_not_found(&key);
+    };
+    let Some(_slot) = state.try_pipeline_slot(&key) else {
+        return ApiError::bad_request("该设备的流水线正在执行中").into_response();
     };
     let initial = handle.status();
     let mut steps = Steps::new();
@@ -520,4 +562,42 @@ fn parse_wlan_ip(text: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use jr_engine::{ChannelMode, ChannelSpawner, Fleet, WatchdogPolicy, mock::MockSpawner};
+
+    use super::*;
+
+    /// 同 key 互斥; 不同 key 独立; Drop 释放。
+    #[tokio::test]
+    async fn pipeline_slot_is_exclusive_and_released_on_drop() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state_dir = dir.path().join("state");
+        std::fs::create_dir_all(&state_dir).expect("state dir");
+        let adb = Arc::new(jr_adb::Adb::from_path(PathBuf::from("/nonexistent")));
+        let spawner: Arc<dyn ChannelSpawner> = Arc::new(MockSpawner::new(ChannelMode::Settings));
+        let fleet = Fleet::new(
+            spawner,
+            Arc::clone(&adb),
+            Some(state_dir),
+            WatchdogPolicy::default(),
+        );
+        let state = AppState::new(
+            fleet,
+            adb,
+            dir.path().join("devices.json"),
+            dir.path().join("face"),
+        );
+
+        let first = state.try_pipeline_slot("a").expect("first slot");
+        assert!(state.try_pipeline_slot("a").is_none(), "同 key 必须互斥");
+        let other = state.try_pipeline_slot("b").expect("other key independent");
+        drop(first);
+        assert!(state.try_pipeline_slot("a").is_some(), "Drop 后释放");
+        drop(other);
+    }
 }

@@ -280,6 +280,7 @@ pct 3.0 / lateral 1.5 / period 10.0 / loop true / seed 14。
   (registry 非空才推) → **connect** (error 态重建通道, ready 态幂等; 失败即终止) →
   settings 整包 → 守卫 (1.5s, 已在跑则复用) → start → 终态。playing/error 未确认 → 409
   `{error, confirm_required:true}`; 只有 start 失败使整体 `ok=false` (connect 失败提前终止)。
+  同一设备的 run/stop-pipeline 互斥 (第二个并发请求 400 `该设备的流水线正在执行中`)。
 - `POST /api/fleet/{key}/stop-pipeline {confirm?:bool}` → `{ok, steps}`; 守卫总是先停并置
   台账 false; playing/paused/error 未确认 → 409; error+confirm 仅 disconnect; 正常态
   pause → stop → sleep 1s → 复查 (仍在 playing 则跳过 disconnect 防误伤) → disconnect。
