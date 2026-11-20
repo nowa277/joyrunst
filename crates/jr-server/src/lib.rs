@@ -1,4 +1,5 @@
-//! jr-server — RS `/api/*` 兼容面 (axum HTTP) + M2 多设备 fleet API。
+//! jr-server — RS `/api/*` 兼容面 (axum HTTP) + M2 多设备 fleet API +
+//! M3 一键流水线/设备运维/启动恢复。
 //!
 //! 行为基准: `reference/mockrunning/src/ios_location_controller/web.py` +
 //! `playback.py` (`controller.call`) 与 `reference/webui/main.py` (多设备编排)。
@@ -14,12 +15,15 @@ mod dto;
 mod fleet;
 mod guard;
 mod onboard;
+mod pipeline;
+mod search;
 
 use std::{
     collections::HashMap,
     net::Ipv4Addr,
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use axum::{
@@ -53,13 +57,25 @@ pub struct AppState {
     fleet: Arc<Fleet>,
     adb: Arc<Adb>,
     registry: jr_registry::Registry,
-    guards: Mutex<HashMap<String, GuardHandle>>,
+    guards: Arc<Mutex<HashMap<String, GuardHandle>>>,
     face_dir: PathBuf,
+    /// 地点搜索上游根地址 — 缺省 Nominatim 公网, 测试可覆盖 (本地 mock)。
+    search_base: String,
 }
+
+/// 启动恢复时的守卫轮询间隔 — runner.py:189 / face_watch.py `--interval 1.5`。
+const RECOVERY_GUARD_INTERVAL: Duration = Duration::from_millis(1_500);
 
 impl AppState {
     /// 建共享状态。`registry_path` 是 `devices.json` 路径 (保存时自动备份);
     /// `face_dir` 是人脸源图落盘目录 (不存在时由 face 端点创建)。
+    ///
+    /// 末尾启动 best-effort 会话恢复任务: 取走 `Fleet` 启动时读入的
+    /// `<state_dir>/fleet.json` 候选, 逐个 `connect`; 成功且上次守卫在跑时
+    /// 重新拉起 1.5s 守卫。失败只记 warn, 不阻塞启动。
+    ///
+    /// # Panics
+    /// 必须在 tokio 运行时上下文中调用 (恢复任务经 `tokio::spawn` 启动)。
     #[must_use]
     pub fn new(
         fleet: Arc<Fleet>,
@@ -67,17 +83,71 @@ impl AppState {
         registry_path: PathBuf,
         face_dir: PathBuf,
     ) -> Self {
+        let guards = Arc::new(Mutex::new(HashMap::new()));
+        spawn_recovery(Arc::clone(&fleet), Arc::clone(&adb), Arc::clone(&guards));
         Self {
             fleet,
             adb,
             registry: jr_registry::Registry::at(registry_path),
-            guards: Mutex::new(HashMap::new()),
+            guards,
             face_dir,
+            search_base: search::NOMINATIM_BASE.to_owned(),
         }
+    }
+
+    /// 覆盖地点搜索上游 (测试用; 例如本地 `http://127.0.0.1:PORT`)。
+    #[must_use]
+    pub fn with_search_base(mut self, base: impl Into<String>) -> Self {
+        self.search_base = base.into();
+        self
     }
 }
 
-/// RS 兼容路由 + M2 fleet/registry 路由 — Host/Origin/Content-Type 防护 + Tauri GUI CORS。
+/// 启动恢复任务 — 会话台账逐条重连, 守卫状态随候选恢复。
+fn spawn_recovery(
+    fleet: Arc<Fleet>,
+    adb: Arc<Adb>,
+    guards: Arc<Mutex<HashMap<String, GuardHandle>>>,
+) {
+    tokio::spawn(async move {
+        for candidate in fleet.take_recovery_candidates() {
+            let key = candidate.key.clone();
+            let target = candidate.target.to_target();
+            tracing::info!(
+                key = %key,
+                target = candidate.target.value(),
+                guard = candidate.guard,
+                "恢复上次会话"
+            );
+            match fleet.connect(target, AndroidOptions::default()).await {
+                Ok((connected_key, handle)) => {
+                    if candidate.guard {
+                        let serial = handle
+                            .status()
+                            .udid
+                            .unwrap_or_else(|| connected_key.clone());
+                        let guard =
+                            jr_guard::spawn(Arc::clone(&adb), serial, RECOVERY_GUARD_INTERVAL);
+                        let replaced = guards
+                            .lock()
+                            .expect("guards lock poisoned")
+                            .insert(connected_key.clone(), guard);
+                        if let Some(replaced) = replaced {
+                            replaced.stop();
+                        }
+                        fleet.set_guard(&connected_key, true);
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(key = %key, error = %error, "会话恢复失败 (best-effort)");
+                }
+            }
+        }
+    });
+}
+
+/// RS 兼容路由 + M2 fleet/registry + M3 流水线路由 —
+/// Host/Origin/Content-Type 防护 + Tauri GUI CORS。
 pub fn router(state: AppState) -> Router {
     let cors = tower_http::cors::CorsLayer::new()
         .allow_origin(guard::GUI_ORIGINS.map(HeaderValue::from_static))
@@ -88,6 +158,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/status", get(get_status))
         .route("/api/health", get(get_health))
         .route("/api/import", post(post_import))
+        .route("/api/search", post(post_search))
         .route("/api/route", post(post_route))
         .route("/api/clear-route", post(post_clear_route))
         .route("/api/settings", post(post_settings))
@@ -104,8 +175,21 @@ pub fn router(state: AppState) -> Router {
         .route("/api/fleet/pair", post(fleet::post_fleet_pair))
         .route("/api/fleet/onboard", post(onboard::post_onboard))
         .route(
+            "/api/fleet/wifi-enable",
+            post(pipeline::post_fleet_wifi_enable),
+        )
+        .route(
             "/api/fleet/{key}/disconnect",
             post(fleet::post_fleet_disconnect),
+        )
+        .route("/api/fleet/{key}/run", post(pipeline::post_fleet_run))
+        .route(
+            "/api/fleet/{key}/stop-pipeline",
+            post(pipeline::post_fleet_stop_pipeline),
+        )
+        .route(
+            "/api/fleet/{key}/device-log",
+            get(pipeline::get_fleet_device_log),
         )
         .route("/api/fleet/{key}/start", post(fleet::post_fleet_start))
         .route("/api/fleet/{key}/pause", post(fleet::post_fleet_pause))
@@ -211,6 +295,22 @@ async fn post_import(body: Bytes) -> Response {
         .take(NAME_MAX_CHARS)
         .collect();
     json_ok(&ImportDto::new(points, name))
+}
+
+/// 地点搜索 — RS web.py:94-105 的 Nominatim 代理 (前端只平移地图/切定位)。
+async fn post_search(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+    let data = match parse_object(&body) {
+        Ok(data) => data,
+        Err(error) => return error.into_response(),
+    };
+    let query = match search::validate_query(data.get("query")) {
+        Ok(query) => query,
+        Err(error) => return error.into_response(),
+    };
+    match search::search(&state.search_base, &query).await {
+        Ok(payload) => json_ok(&payload),
+        Err(error) => error.into_response(),
+    }
 }
 
 async fn post_route(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
@@ -381,6 +481,7 @@ async fn post_disconnect(State(state): State<Arc<AppState>>, body: Bytes) -> Res
     {
         guard.stop();
     }
+    state.fleet.set_guard(&key, false);
     match state.fleet.disconnect(&key).await {
         // 句柄仍可读: 状态机已回到 idle (RS /api/disconnect 语义)
         Ok(()) => status_response(&handle),

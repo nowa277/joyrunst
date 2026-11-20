@@ -269,3 +269,33 @@ pct 3.0 / lateral 1.5 / period 10.0 / loop true / seed 14。
 - `POST /api/fleet/pair {address, code}` → `adb pair` (6 位码校验; 码不落日志)
 
 看门狗 (D8-A): 每会话 error 态自动重连+续跑, 退避 2/5/10s, 预算 3 次后停手等人工。
+
+## 9. M3 一键流水线 / 设备运维 / 地点搜索 (runst 扩展, 2026-11-20 实现)
+
+> 行为基准: `reference/webui/runner.py` (run/stop_pipeline 的 confirm 语义与步骤顺序)
+> 与 `reference/mockrunning/.../web.py:94-105` (地点搜索代理)。
+
+- `POST /api/fleet/{key}/run {confirm?:bool}` → `{ok, steps:[{step,ok,detail}]}`;
+  顺序与 runner.py:125-207 等价: (confirm 时) stop 并轮询 ≤8s → 预置 (逐子步骤) → 人脸
+  (registry 非空才推) → **connect** (error 态重建通道, ready 态幂等; 失败即终止) →
+  settings 整包 → 守卫 (1.5s, 已在跑则复用) → start → 终态。playing/error 未确认 → 409
+  `{error, confirm_required:true}`; 只有 start 失败使整体 `ok=false` (connect 失败提前终止)。
+- `POST /api/fleet/{key}/stop-pipeline {confirm?:bool}` → `{ok, steps}`; 守卫总是先停并置
+  台账 false; playing/paused/error 未确认 → 409; error+confirm 仅 disconnect; 正常态
+  pause → stop → sleep 1s → 复查 (仍在 playing 则跳过 disconnect 防误伤) → disconnect。
+- `GET /api/fleet/{key}/device-log?lines=40` → `{log, channel}`; `lines` 夹取 1..=10000,
+  读设备端 `jrpatch.log` tail; adb 失败 → 400 `{error}`。
+- `POST /api/fleet/wifi-enable {serial}` → `{ok, address}`; `tcpip 5555` → 读 wlan0 首个
+  inet IPv4 → `adb connect ip:5555` → registry 条目 `wifi` 回写; 任一步失败 →
+  400 `{error, detail}` (serial 必须已登记)。
+- `POST /api/search {query}` → `{results:[{name,lat,lng}]}` — RS web.py:94-105 等价:
+  query 去空白后 1..=200 字符否则 400 `请输入有效地点`; 上游 Nominatim
+  (`q/format=jsonv2/limit=5/addressdetails=1`, 固定 UA `RouteStudio/2.0 ...`, 10s 超时),
+  name 截 300 字符, 上游 `lon` → 响应 `lng`。偏差: 非字符串 query 按无效拒绝
+  (RS 的 `str()` 会宽松转换数字等)。
+- 启动恢复: `<state_dir>/fleet.json` (`{sessions:[{key,target:{kind,value},guard}]}`) 在
+  `AppState::new` 时由后台任务逐条 `connect`; 上次守卫在跑则重拉 1.5s 守卫 (best-effort,
+  失败仅 warn)。guard-start/guard-stop 与两处 disconnect 会维护该台账。
+- 前端地图编辑器草稿: localStorage `runst-draft-v1:<key>` (`{points,name}`), 载入时校验
+  ≤10000 点 / 坐标范围; 地点搜索只平移地图或 `position` 切定位, 不改路线 (RS 同款)。
+

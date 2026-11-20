@@ -156,6 +156,7 @@ pub(crate) async fn post_fleet_disconnect(
     {
         guard.stop();
     }
+    state.fleet.set_guard(&key, false);
     match state.fleet.disconnect(&key).await {
         Ok(()) => json_ok(&json!({ "ok": true })),
         Err(error) => ApiError::bad_request(error.to_string()).into_response(),
@@ -402,11 +403,12 @@ pub(crate) async fn post_fleet_guard_start(
     let report = guard.report();
     let replaced = {
         let mut guards = state.guards.lock().expect("guards lock poisoned");
-        guards.insert(key, guard)
+        guards.insert(key.clone(), guard)
     };
     if let Some(replaced) = replaced {
         replaced.stop();
     }
+    state.fleet.set_guard(&key, true);
     json_ok(&json!({ "ok": true, "report": report }))
 }
 
@@ -423,6 +425,7 @@ pub(crate) async fn post_fleet_guard_stop(
     {
         guard.stop();
     }
+    state.fleet.set_guard(&key, false);
     json_ok(&json!({ "ok": true }))
 }
 
@@ -501,7 +504,7 @@ pub(crate) async fn post_registry(State(state): State<Arc<AppState>>, body: Byte
 }
 
 /// 会话 key 不存在时的统一 400。
-fn session_not_found(key: &str) -> Response {
+pub(crate) fn session_not_found(key: &str) -> Response {
     ApiError::bad_request(format!("no such session: {key}")).into_response()
 }
 
@@ -644,7 +647,7 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
 /// 运行时不可达的编译期断言: 守卫句柄必须可跨 handler 共享。
 const _: () = {
     const fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<Mutex<HashMap<String, GuardHandle>>>();
+    assert_send_sync::<Arc<Mutex<HashMap<String, GuardHandle>>>>();
     assert_send_sync::<Arc<Fleet>>();
     assert_send_sync::<Arc<Adb>>();
     assert_send_sync::<Handle>();

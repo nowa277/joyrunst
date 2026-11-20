@@ -71,6 +71,30 @@ pub(crate) fn json_ok<T: Serialize>(value: &T) -> Response {
     (StatusCode::OK, headers(), Json(value)).into_response()
 }
 
+/// 409 确认响应 — `{"error": "...", "confirm_required": true}`
+/// (WebUI runner.py:147-156 的 confirm 语义)。
+pub(crate) fn confirm_required(message: impl Into<String>) -> Response {
+    let message = message.into();
+    (
+        StatusCode::CONFLICT,
+        headers(),
+        Json(json!({ "error": message, "confirm_required": true })),
+    )
+        .into_response()
+}
+
+/// 400 错误 + 机器可读 detail — 流水线步骤失败时附带原始错误文本。
+pub(crate) fn error_with_detail(message: impl Into<String>, detail: impl Into<String>) -> Response {
+    let message = message.into();
+    let detail = detail.into();
+    (
+        StatusCode::BAD_REQUEST,
+        headers(),
+        Json(json!({ "error": message, "detail": detail })),
+    )
+        .into_response()
+}
+
 /// Host 头去端口小写后必须为 `localhost`/`127.0.0.1` (web.py:33-35)。
 fn host_allowed(headers: &HeaderMap) -> bool {
     headers

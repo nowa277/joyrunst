@@ -40,6 +40,8 @@ jr-guard = { path = "crates/jr-guard" }
 tokio = { version = "1", features = ["full"] }
 axum = "0.8"
 tower-http = { version = "0.6", features = ["cors", "trace"] }
+# 地点搜索代理 (Nominatim HTTPS; 仅 jr-server 使用)
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 async-trait = "0.1"
 # 数据与错误
 serde = { version = "1", features = ["derive"] }

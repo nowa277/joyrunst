@@ -29,6 +29,9 @@ fn main() {
             eprintln!("state dir unavailable: {error}");
             return;
         }
+        // 持久 temp 目录可能残留上次示例的会话台账; 删除以免启动恢复把 mock
+        // 会话当成真机重连 (AppState::new 的恢复任务)。
+        let _ = std::fs::remove_file(state_dir.join("fleet.json"));
         let spawner: Arc<dyn ChannelSpawner> = Arc::new(MockSpawner::new(ChannelMode::Settings));
         let adb = Arc::new(jr_adb::Adb::from_path(PathBuf::from("/nonexistent")));
         let fleet = Fleet::new(

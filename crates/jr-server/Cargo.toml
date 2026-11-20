@@ -23,6 +23,8 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 # face 端点 data_b64 解码 (webui main.py:117)
 base64 = "0.23"
+# 地点搜索 Nominatim 代理 (RS web.py:94-105)
+reqwest = { workspace = true }
 
 [dev-dependencies]
 # Adb::from_path(/nonexistent) + MockSpawner (无设备全链路)
