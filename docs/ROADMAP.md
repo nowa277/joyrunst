@@ -108,6 +108,10 @@ USB 插入 (adb devices 出现新 serial)
 
 ## M3 — 全功能 GUI + 脚本退役
 
+> **状态 (2026-11-20)**: 进行中 — 引擎台账持久化/恢复候选已落地 (fleet.json, 测试 6);
+> Leaflet 资产就位; 前端地图编辑器+一键流水线、server run/stop-pipeline/wifi-enable/
+> device-log/启动恢复 由并行代理实现中。脚本退役映射见 `docs/SCRIPTS-RETIRED.md`。
+
 **目标**: GUI 覆盖 RS 页 (地图编辑/参数表单/导入导出) + 控制台 (总览/流水线/事件流/
 registry 编辑/设备日志/人脸/步频) 全部能力; WebUI API 等价; scripts 退役。
 
