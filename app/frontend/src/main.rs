@@ -98,8 +98,18 @@ struct FleetData {
     active: Option<String>,
     sessions: Vec<SessionInfo>,
     discovered: Vec<DiscoveredDevice>,
+    wifi: Vec<WifiService>,
     registry: Vec<RegistryRow>,
     guards: HashMap<String, GuardInfo>,
+}
+
+/// 无线调试 mDNS 服务 (adb mdns services)。
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+struct WifiService {
+    name: String,
+    kind: String,
+    address: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -469,6 +479,31 @@ fn App() -> impl IntoView {
                         }
                     />
                 </div>
+            </section>
+
+            <section>
+                <h2>"WiFi 无线调试"</h2>
+                <Show
+                    when=move || fleet.with(|f| f.as_ref().map(|f| !f.wifi.is_empty()).unwrap_or(false))
+                    fallback=move || view! {
+                        <p class="muted">
+                            "未发现无线调试服务 — 手机开发者选项 → 无线调试 开启后自动出现"
+                        </p>
+                    }
+                >
+                    <p class="muted">
+                        "pairing = 待配对 (输入手机屏幕上的 6 位码); connect = 已配对可直接连接"
+                    </p>
+                    <div class="cards">
+                        <For
+                            each=move || fleet.with(|f| f.as_ref().map(|f| f.wifi.clone()).unwrap_or_default())
+                            key=|w| format!("{}|{}", w.kind, w.address)
+                            children=move |w| view! {
+                                <WifiCard service=w fleet=fleet fleet_error=fleet_error />
+                            }
+                        />
+                    </div>
+                </Show>
             </section>
 
             <section>
@@ -842,6 +877,85 @@ fn SessionCard(
 }
 
 // ---------- 发现设备卡片 ----------
+
+/// WiFi 无线调试卡片 — pairing 服务给配对码输入, connect 服务一键连接。
+#[component]
+fn WifiCard(
+    service: WifiService,
+    fleet: RwSignal<Option<FleetData>>,
+    fleet_error: RwSignal<Option<String>>,
+) -> impl IntoView {
+    let kind = service.kind.clone();
+    let name = service.name.clone();
+    let address = service.address.clone();
+    let is_pairing = kind == "pairing";
+    let is_connect = kind == "connect";
+    // StoredValue 是 Copy — 让 on:click 闭包可 Copy (Show children 需要 Fn)
+    let addr_sv = StoredValue::new(address);
+
+    let (code, set_code) = signal(String::new());
+    let busy = RwSignal::new(false);
+    let card_error = RwSignal::new(None::<String>);
+
+    let do_connect = move |_| {
+        let body = json!({"platform": "android", "address": addr_sv.get_value()}).to_string();
+        busy.set(true);
+        card_error.set(None);
+        spawn_local(async move {
+            let result = post_value("/api/fleet/connect", body).await;
+            busy.set(false);
+            match result {
+                Ok(_) => refresh_fleet(fleet, fleet_error),
+                Err(e) => card_error.set(Some(e)),
+            }
+        });
+    };
+
+    let do_pair = move |_| {
+        let body = json!({"address": addr_sv.get_value(), "code": code.get_untracked()}).to_string();
+        busy.set(true);
+        card_error.set(None);
+        spawn_local(async move {
+            let result = post_value("/api/fleet/pair", body).await;
+            busy.set(false);
+            match result {
+                Ok(_) => {
+                    card_error.set(None);
+                    refresh_fleet(fleet, fleet_error);
+                }
+                Err(e) => card_error.set(Some(e)),
+            }
+        });
+    };
+
+    view! {
+        <article class="card">
+            <div class="card-head">
+                <strong class="mono">{name}</strong>
+                <span class="badge">{kind}</span>
+                <span class="muted mono">{addr_sv.get_value()}</span>
+            </div>
+            <Show when=move || is_pairing>
+                <div class="controls">
+                    <input
+                        placeholder="6 位配对码"
+                        prop:value=move || code.get()
+                        on:input=move |ev| set_code.set(event_target_value(&ev))
+                    />
+                    <button on:click=do_pair disabled=move || busy.get()>"配对"</button>
+                </div>
+            </Show>
+            <Show when=move || is_connect>
+                <div class="controls">
+                    <button on:click=do_connect disabled=move || busy.get()>"连接"</button>
+                </div>
+            </Show>
+            <Show when=move || card_error.get().is_some()>
+                <p class="err">{move || card_error.get().unwrap_or_default()}</p>
+            </Show>
+        </article>
+    }
+}
 
 #[component]
 fn DeviceCard(

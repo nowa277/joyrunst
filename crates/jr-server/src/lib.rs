@@ -101,6 +101,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/fleet", get(fleet::get_fleet))
         .route("/api/fleet/connect", post(fleet::post_fleet_connect))
         .route("/api/fleet/prepare", post(fleet::post_prepare))
+        .route("/api/fleet/pair", post(fleet::post_fleet_pair))
         .route("/api/fleet/onboard", post(onboard::post_onboard))
         .route(
             "/api/fleet/{key}/disconnect",

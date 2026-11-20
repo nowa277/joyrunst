@@ -264,5 +264,8 @@ pct 3.0 / lateral 1.5 / period 10.0 / loop true / seed 14。
 - `POST /api/fleet/onboard {serial}` → 10 步接入状态机 `{steps, done, manual}`;
   人工节点: 授权弹窗 / 华为指纹装包 / 登录 (jrdiag) / (可选) 选图
 - `GET|POST /api/registry` → devices.json (jr-registry 校验 + 备份轮换)
+- `GET /api/fleet` 的 `wifi: [{name, kind, address}]` — `adb mdns services` 无线调试服务
+  (kind: `pairing` 待配对 / `connect` 已配对可连 / `legacy` tcpip 广播), 每 3s 刷新
+- `POST /api/fleet/pair {address, code}` → `adb pair` (6 位码校验; 码不落日志)
 
 看门狗 (D8-A): 每会话 error 态自动重连+续跑, 退避 2/5/10s, 预算 3 次后停手等人工。

@@ -353,3 +353,16 @@ fn magick_available() -> bool {
     }
     PathBuf::from("/usr/bin/magick").is_file()
 }
+
+#[tokio::test]
+async fn pair_rejects_bad_code() {
+    let app = app();
+    let (status, body) = post_json(
+        &app,
+        "/api/fleet/pair",
+        r#"{"address":"192.168.1.9:40000","code":"12"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("six digits"), "body: {body}");
+}

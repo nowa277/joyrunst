@@ -197,6 +197,43 @@ impl Adb {
         self.run(&["start-server"], COMMAND_TIMEOUT).await?;
         Ok(())
     }
+
+    /// `adb mdns services` — 无线调试 (mDNS) 服务列表。
+    /// adb 不可用/daemon 未启/rc≠0 一律返回空列表 (发现是 advisory, 不影响主链路)。
+    ///
+    /// # Errors
+    /// 仅 spawn/timeout 层错误。
+    pub async fn mdns_services(&self) -> Result<Vec<MdnsService>, Error> {
+        let out = self.run(&["mdns", "services"], COMMAND_TIMEOUT).await?;
+        if out.exit_code != 0 {
+            return Ok(Vec::new());
+        }
+        Ok(parse_mdns_services(&out.text))
+    }
+
+    /// `adb pair <addr> <code>` — 无线调试配对 (Android 11+; 配对码 6 位)。
+    /// 配对码不写入错误文本 (android.py:94-95 语义)。
+    ///
+    /// # Errors
+    /// 码非法 → [`Error::CommandFailed`]; 配对失败原样 CommandFailed。
+    pub async fn pair(&self, address: &str, code: &str) -> Result<String, Error> {
+        if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(Error::CommandFailed {
+                args: vec!["pair".to_owned(), address.to_owned(), "******".to_owned()],
+                exit: -1,
+                text: "pairing code must contain six digits".to_owned(),
+            });
+        }
+        let out = self.run(&["pair", address, code], COMMAND_TIMEOUT).await?;
+        if out.exit_code != 0 || sniff_error(&out.text) {
+            return Err(Error::CommandFailed {
+                args: vec!["pair".to_owned(), address.to_owned(), "******".to_owned()],
+                exit: out.exit_code,
+                text: out.text.clone(),
+            });
+        }
+        Ok(out.text)
+    }
 }
 
 /// [`Adb::run`] 原始输出。
@@ -223,6 +260,53 @@ pub struct SplitOutput {
     pub stdout: String,
     /// 同上。
     pub stderr: String,
+}
+
+/// mDNS 无线调试服务类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MdnsKind {
+    /// `_adb-tls-connect._tcp.` — 已配对, 可直接连接。
+    Connect,
+    /// `_adb-tls-pairing._tcp.` — 待配对 (需 6 位配对码)。
+    Pairing,
+    /// `_adb._tcp.` — 旧式 tcpip 广播 (无 TLS)。
+    Legacy,
+    Other,
+}
+
+/// `adb mdns services` 一行: `<name> <service_type> <addr:port>`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MdnsService {
+    pub name: String,
+    pub kind: MdnsKind,
+    pub address: String,
+}
+
+/// `adb mdns services` 输出解析 — 3 列空白分隔; 非 3 列行忽略。
+fn parse_mdns_services(text: &str) -> Vec<MdnsService> {
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let name = parts.next()?.to_owned();
+            let service_type = parts.next()?.to_owned();
+            let address = parts.next()?.to_owned();
+            let kind = if service_type.contains("_adb-tls-connect") {
+                MdnsKind::Connect
+            } else if service_type.contains("_adb-tls-pairing") {
+                MdnsKind::Pairing
+            } else if service_type.contains("_adb._tcp") {
+                MdnsKind::Legacy
+            } else {
+                MdnsKind::Other
+            };
+            Some(MdnsService {
+                name,
+                kind,
+                address,
+            })
+        })
+        .collect()
 }
 
 /// `adb devices -l` 中的单设备信息。

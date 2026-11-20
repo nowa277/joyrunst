@@ -548,3 +548,17 @@ async fn detect_errors_when_nothing_found() {
         },
     );
 }
+
+#[test]
+fn parse_mdns_services_classifies_kinds() {
+    let text = "adb-ABC123-XYZ _adb-tls-connect._tcp. 192.168.1.50:37123\n\
+                adb-ABC123-XYZ _adb-tls-pairing._tcp. 192.168.1.50:41234\n\
+                adb-OLD _adb._tcp. 192.168.1.60:5555\n\
+                bad-line\n";
+    let services = parse_mdns_services(text);
+    assert_eq!(services.len(), 3, "3 列行才解析: {services:?}");
+    assert_eq!(services[0].kind, MdnsKind::Connect);
+    assert_eq!(services[0].address, "192.168.1.50:37123");
+    assert_eq!(services[1].kind, MdnsKind::Pairing);
+    assert_eq!(services[2].kind, MdnsKind::Legacy);
+}

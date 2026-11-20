@@ -159,6 +159,8 @@ pub struct Status {
 pub struct Discovery {
     devices: Arc<Mutex<Vec<DeviceInfo>>>,
     error: Arc<Mutex<Option<String>>>,
+    /// 无线调试 mDNS 服务 (配对/连接候选) — 独立于 devices 的 advisory 通道。
+    wifi: Arc<Mutex<Vec<jr_adb::MdnsService>>>,
 }
 
 impl Discovery {
@@ -168,6 +170,7 @@ impl Discovery {
         Self {
             devices: Arc::new(Mutex::new(Vec::new())),
             error: Arc::new(Mutex::new(None)),
+            wifi: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -177,10 +180,12 @@ impl Discovery {
         let this = Self {
             devices: Arc::new(Mutex::new(Vec::new())),
             error: Arc::new(Mutex::new(None)),
+            wifi: Arc::new(Mutex::new(Vec::new())),
         };
         let adb2 = Arc::clone(&adb);
         let devices = Arc::clone(&this.devices);
         let error = Arc::clone(&this.error);
+        let wifi = Arc::clone(&this.wifi);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(3));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -195,6 +200,10 @@ impl Discovery {
                         *error.lock().expect("discovery error lock poisoned") =
                             Some(format!("Android: {e}"));
                     }
+                }
+                // mDNS 无线调试服务 (advisory; 失败保持空表, 不影响 devices/error)
+                if let Ok(services) = adb2.mdns_services().await {
+                    *wifi.lock().expect("discovery wifi lock poisoned") = services;
                 }
             }
         });
@@ -216,6 +225,15 @@ impl Discovery {
         self.error
             .lock()
             .expect("discovery error lock poisoned")
+            .clone()
+    }
+
+    /// 无线调试 mDNS 服务 (配对/连接候选; 每 3s 刷新, 失败保持空表)。
+    #[must_use]
+    pub fn wifi_services(&self) -> Vec<jr_adb::MdnsService> {
+        self.wifi
+            .lock()
+            .expect("discovery wifi lock poisoned")
             .clone()
     }
 }

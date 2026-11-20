@@ -65,6 +65,13 @@ pub(crate) async fn get_fleet(State(state): State<Arc<AppState>>) -> Response {
         .iter()
         .map(|info| serde_json::to_value(DeviceDto::new(info)).unwrap_or(Value::Null))
         .collect();
+    let wifi: Vec<serde_json::Value> = state
+        .fleet
+        .discovery()
+        .wifi_services()
+        .iter()
+        .map(|service| serde_json::to_value(service).unwrap_or(Value::Null))
+        .collect();
     let registry = registry_entries(&load_doc_or_default(&state.registry));
     let guards: BTreeMap<String, GuardReport> = {
         let guards = state.guards.lock().expect("guards lock poisoned");
@@ -77,9 +84,36 @@ pub(crate) async fn get_fleet(State(state): State<Arc<AppState>>) -> Response {
         "active": state.fleet.active_key(),
         "sessions": sessions,
         "discovered": discovered,
+        "wifi": wifi,
         "registry": registry,
         "guards": guards,
     }))
+}
+
+/// `POST /api/fleet/pair {address, code}` — 无线调试配对 (Android 11+ mDNS)。
+/// 成功后前端对 `_adb-tls-connect` 服务调用 `/api/fleet/connect {address}`。
+pub(crate) async fn post_fleet_pair(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+    let data = match parse_object(&body) {
+        Ok(data) => data,
+        Err(error) => return error.into_response(),
+    };
+    let address = data
+        .get("address")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    let code = data
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    if address.is_empty() {
+        return ApiError::bad_request("address required").into_response();
+    }
+    match state.adb.pair(address, code).await {
+        Ok(detail) => json_ok(&json!({"ok": true, "detail": detail})),
+        Err(error) => ApiError::bad_request(error.to_string()).into_response(),
+    }
 }
 
 /// `POST /api/fleet/connect` — 新会话; 重复 key/物理设备冲突 → 400。
