@@ -42,12 +42,41 @@ struct RouteData {
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
+struct SettingsData {
+    speed_kmh: f64,
+    interval: f64,
+    speed_variation_pct: f64,
+    lateral_variation_m: f64,
+    variation_period: f64,
+    #[serde(rename = "loop")]
+    loop_: bool,
+    random_seed: u64,
+}
+
+impl SettingsData {
+    fn normalized(mut self) -> Self {
+        if self.speed_kmh <= 0.0 || !self.speed_kmh.is_finite() {
+            self.speed_kmh = 13.33;
+        }
+        if self.interval <= 0.0 || !self.interval.is_finite() {
+            self.interval = 1.0;
+        }
+        if self.variation_period <= 0.0 || !self.variation_period.is_finite() {
+            self.variation_period = 10.0;
+        }
+        self
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
 struct SessionStatus {
     state: String,
     connected: bool,
     udid: Option<String>,
     route: Option<RouteData>,
     current: Option<PointData>,
+    settings: SettingsData,
     speed_kmh: f64,
     distance_m: f64,
     elapsed_s: f64,
@@ -315,10 +344,10 @@ fn error_text(v: &Value) -> Option<String> {
 }
 
 fn http_error(text: &str, status: u16) -> String {
-    if let Ok(v) = serde_json::from_str::<Value>(text) {
-        if let Some(e) = error_text(&v) {
-            return e;
-        }
+    if let Ok(v) = serde_json::from_str::<Value>(text)
+        && let Some(e) = error_text(&v)
+    {
+        return e;
     }
     let snippet: String = text.chars().take(200).collect();
     format!("HTTP {status}: {snippet}")
@@ -1202,6 +1231,22 @@ fn SessionCard(
     let is_playing = Signal::derive(move || state.get() == "playing");
     let is_paused = Signal::derive(move || state.get() == "paused");
     let is_bad = Signal::derive(move || matches!(state.get().as_str(), "error" | "stopped"));
+    // 运行参数 (配速/波动/循环/种子) — 初始值取会话当前 settings。
+    let initial_settings = fleet.with_untracked(|data| {
+        find_session(data, &session_key)
+            .map(|session| session.status.settings.clone().normalized())
+            .unwrap_or_default()
+            .normalized()
+    });
+    let (pace, set_pace) = signal(pace_from_speed(initial_settings.speed_kmh));
+    let (interval, set_interval) = signal(format!("{}", initial_settings.interval));
+    let (variation_pct, set_variation_pct) =
+        signal(format!("{}", initial_settings.speed_variation_pct));
+    let (lateral, set_lateral) = signal(format!("{}", initial_settings.lateral_variation_m));
+    let (period, set_period) = signal(format!("{}", initial_settings.variation_period));
+    let (seed, set_seed) = signal(format!("{}", initial_settings.random_seed));
+    let (loop_route, set_loop_route) = signal(initial_settings.loop_);
+    let settings_applying = RwSignal::new(false);
     let can_start = Signal::derive(move || {
         connected.get() && matches!(state.get().as_str(), "ready" | "paused" | "completed")
     });
@@ -1366,7 +1411,87 @@ fn SessionCard(
         }
     };
 
-    // 人脸: 读图片 → base64 → /face (本会话; 模块读设备侧 face_use.jpg)。
+    // 运行参数: 配速(分:秒/km)+波动/循环/种子, 整包 POST /settings。
+    let do_apply_settings = {
+        let key = session_key.clone();
+        move |_| {
+            if is_playing.get_untracked() {
+                card_error.set(Some("播放中不可修改运行参数 — 请先暂停或停止".to_owned()));
+                return;
+            }
+            let pace_text = pace.get_untracked();
+            let Some(seconds_per_km) = parse_pace(&pace_text) else {
+                card_error.set(Some("配速格式应为 分:秒/公里 (例如 5:30)".to_owned()));
+                return;
+            };
+            let speed_kmh = 3600.0 / seconds_per_km;
+            if !(0.1..=300.0).contains(&speed_kmh) {
+                card_error.set(Some("配速超出范围".to_owned()));
+                return;
+            }
+            let number = |text: String, min: f64, max: f64, label: &str| -> Option<f64> {
+                text.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite() && *value >= min && *value <= max)
+                    .or_else(|| {
+                        card_error.set(Some(format!("{label} 需在 {min}..{max}")));
+                        None
+                    })
+            };
+            let Some(interval) = number(interval.get_untracked(), 0.1, 10.0, "发送间隔") else {
+                return;
+            };
+            let Some(variation_pct) = number(variation_pct.get_untracked(), 0.0, 80.0, "速度波动")
+            else {
+                return;
+            };
+            let Some(lateral_m) = number(lateral.get_untracked(), 0.0, 20.0, "横向摆动") else {
+                return;
+            };
+            let Some(period_s) = number(period.get_untracked(), 2.0, 120.0, "波动周期") else {
+                return;
+            };
+            let seed_value = match seed.get_untracked().trim().parse::<u64>() {
+                Ok(value) if value <= 2_147_483_647 => value,
+                _ => {
+                    card_error.set(Some("随机种子需为 0..2147483647".to_owned()));
+                    return;
+                }
+            };
+            let loop_value = loop_route.get_untracked();
+            let body = json!({
+                "speed_kmh": speed_kmh,
+                "interval": interval,
+                "speed_variation_pct": variation_pct,
+                "lateral_variation_m": lateral_m,
+                "variation_period": period_s,
+                "loop": loop_value,
+                "random_seed": seed_value,
+            })
+            .to_string();
+            let display = pace_text.trim().to_owned();
+            let key = key.clone();
+            settings_applying.set(true);
+            card_error.set(None);
+            card_note.set(None);
+            spawn_local(async move {
+                let result = post_value(&format!("/api/fleet/{key}/settings"), body).await;
+                settings_applying.set(false);
+                match result {
+                    Ok(_) => {
+                        card_error.set(None);
+                        card_note.set(Some(format!(
+                            "参数已应用: 配速 {display}/km ({speed_kmh:.2} km/h)"
+                        )));
+                        refresh_fleet(fleet, fleet_error);
+                    }
+                    Err(error) => card_error.set(Some(error)),
+                }
+            });
+        }
+    };
+
     let on_face = {
         let key = session_key.clone();
         move |ev: leptos::ev::Event| {
@@ -1621,6 +1746,72 @@ fn SessionCard(
                     </Show>
                 </div>
             </Show>
+
+            <div class="subcard" data-testid="settings-panel">
+                <div class="row">
+                    <strong>"运行参数"</strong>
+                    <span class="muted small">"配速 / 波动 / 循环；播放中锁定"</span>
+                </div>
+                <div class="row">
+                    <label>
+                        "配速 (分:秒/km) "
+                        <input
+                            type="text"
+                            placeholder="5:30"
+                            data-testid="settings-pace"
+                            bind:value=(pace, set_pace)
+                        />
+                    </label>
+                    <span class="muted small">
+                        {move || {
+                            parse_pace(&pace.get())
+                                .map(|seconds| format!("≈ {:.2} km/h", 3600.0 / seconds))
+                                .unwrap_or_else(|| "格式: 5:30".to_owned())
+                        }}
+                    </span>
+                </div>
+                <div class="row">
+                    <label>
+                        "发送间隔 s "
+                        <input type="text" bind:value=(interval, set_interval) />
+                    </label>
+                    <label>
+                        "速度波动 % "
+                        <input type="text" bind:value=(variation_pct, set_variation_pct) />
+                    </label>
+                    <label>
+                        "横向摆动 m "
+                        <input type="text" bind:value=(lateral, set_lateral) />
+                    </label>
+                    <label>
+                        "波动周期 s "
+                        <input type="text" bind:value=(period, set_period) />
+                    </label>
+                    <label>
+                        "随机种子 "
+                        <input type="text" bind:value=(seed, set_seed) />
+                    </label>
+                    <label class="check">
+                        <input type="checkbox" bind:checked=(loop_route, set_loop_route) />
+                        "循环"
+                    </label>
+                </div>
+                <div class="row">
+                    <button
+                        class="primary"
+                        data-testid="apply-settings"
+                        on:click=do_apply_settings
+                        disabled=move || {
+                            busy.get() || settings_applying.get() || is_playing.get()
+                        }
+                    >
+                        {move || if settings_applying.get() { "应用中…" } else { "应用参数" }}
+                    </button>
+                    <Show when=move || is_playing.get()>
+                        <span class="muted small">"播放中不可修改 — 先暂停或停止"</span>
+                    </Show>
+                </div>
+            </div>
 
             <div class="row">
                 <label>
@@ -2333,12 +2524,11 @@ fn stored_height() -> String {
 }
 
 fn store_height(value: &str) {
-    if value.parse::<f64>().is_ok_and(|height| height > 0.0) {
-        if let Some(storage) =
+    if value.parse::<f64>().is_ok_and(|height| height > 0.0)
+        && let Some(storage) =
             web_sys::window().and_then(|window| window.local_storage().ok().flatten())
-        {
-            let _ = storage.set_item("runst_height_cm", value);
-        }
+    {
+        let _ = storage.set_item("runst_height_cm", value);
     }
 }
 
@@ -2354,18 +2544,47 @@ fn session_default_speed(fleet: &Option<FleetData>, key: &str) -> f64 {
         return session.status.speed_kmh;
     }
     let udid = session.status.udid.as_deref().unwrap_or("");
-    if !udid.is_empty() {
-        if let Some(row) = data
+    if !udid.is_empty()
+        && let Some(row) = data
             .registry
             .iter()
             .find(|row| row.serial == udid || (!row.wifi.is_empty() && row.wifi == udid))
-        {
-            if row.speed_kmh > 0.0 && row.speed_kmh.is_finite() {
-                return row.speed_kmh;
-            }
-        }
+        && row.speed_kmh > 0.0
+        && row.speed_kmh.is_finite()
+    {
+        return row.speed_kmh;
     }
     13.33
+}
+
+/// 速度 → 配速文本 (`5:30` = 5 分 30 秒/公里)。
+fn pace_from_speed(speed_kmh: f64) -> String {
+    if !speed_kmh.is_finite() || speed_kmh <= 0.0 {
+        return String::new();
+    }
+    let seconds = (3600.0 / speed_kmh).round().max(1.0) as u64;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// 配速文本 → 秒/公里; 支持 `5:30` / `5'30"` / 纯分钟 (`5.5`)。
+fn parse_pace(text: &str) -> Option<f64> {
+    let normalized = text.trim().replace(['\'', '"'], ":");
+    let normalized = normalized.trim_matches(':');
+    let parts: Vec<&str> = normalized.split(':').collect();
+    match parts.as_slice() {
+        [minutes] => minutes
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .map(|minutes| minutes * 60.0),
+        [minutes, seconds] => {
+            let minutes = minutes.parse::<f64>().ok()?;
+            let seconds = seconds.parse::<f64>().ok()?;
+            let total = minutes * 60.0 + seconds;
+            (total.is_finite() && total > 0.0).then_some(total)
+        }
+        _ => None,
+    }
 }
 
 #[component]
@@ -3071,5 +3290,28 @@ fn DeviceCard(
                 <p class="err">{move || device_error.get().unwrap_or_default()}</p>
             </Show>
         </article>
+    }
+}
+
+#[cfg(test)]
+mod pace_tests {
+    use super::{pace_from_speed, parse_pace};
+
+    #[test]
+    fn pace_round_trips_common_formats() {
+        assert_eq!(pace_from_speed(5.0), "12:00");
+        assert_eq!(pace_from_speed(3600.0 / 330.0), "5:30");
+        assert_eq!(parse_pace("5:30"), Some(330.0));
+        assert_eq!(parse_pace("5'30\""), Some(330.0));
+        assert_eq!(parse_pace("5.5"), Some(330.0));
+        assert_eq!(parse_pace("12:00"), Some(720.0));
+    }
+
+    #[test]
+    fn pace_rejects_invalid_input() {
+        assert_eq!(parse_pace(""), None);
+        assert_eq!(parse_pace("abc"), None);
+        assert_eq!(parse_pace("0:00"), None);
+        assert_eq!(parse_pace("1:2:3"), None);
     }
 }
