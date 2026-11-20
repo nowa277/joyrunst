@@ -100,6 +100,9 @@ pub(crate) struct DeviceDto {
     platform: &'static str,
     #[serde(rename = "type")]
     kind: String,
+    /// 物理序列号 (`get-serialno`; 供前端把 IP/mDNS 条目合并成同一设备)。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    serial: Option<String>,
 }
 
 impl DeviceDto {
@@ -109,7 +112,14 @@ impl DeviceDto {
             udid: info.serial.clone(),
             platform: "android",
             kind: format!("ADB / {}", device_state_str(info.state)),
+            serial: None,
         }
+    }
+
+    /// 附加已解析的物理序列号 (discovery 缓存命中时)。
+    pub(crate) fn with_serial(mut self, serial: Option<String>) -> Self {
+        self.serial = serial;
+        self
     }
 }
 

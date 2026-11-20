@@ -80,6 +80,14 @@
   --font-mono: ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, Consolas,
     monospace;
 
+  /* 字号阶梯 — 全站唯一来源; 视觉对齐由 32px 控件高度与统一标签样式保证 */
+  --fs-xs: 11px;   /* 角标/FLEET/footer */
+  --fs-sm: 12px;   /* 标签/说明/mono 明细/徽章 */
+  --fs-md: 13px;   /* 输入/次级按钮 */
+  --fs-base: 14px; /* 正文/主按钮 */
+  --fs-lg: 16px;   /* 卡片/区块标题 */
+  --fs-xl: 20px;   /* 弹窗标题 */
+
   /* 布局 / 动效 */
   --topbar-height: 56px;
   --rail-width: 300px;
@@ -182,7 +190,7 @@ body {
   background: var(--canvas);
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--fs-base);
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
@@ -198,7 +206,7 @@ h3 {
 }
 
 h2 {
-  font-size: 16px;
+  font-size: var(--fs-lg);
 }
 
 p {
@@ -212,7 +220,7 @@ strong {
 code,
 .mono {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 a {
@@ -229,7 +237,7 @@ a:hover {
 }
 
 .small {
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .ok-text {
@@ -244,13 +252,14 @@ button {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 8px 14px;
+  height: 32px;
+  padding: 0 12px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
   background: var(--surface-1);
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--fs-base);
   font-weight: 500;
   line-height: 1.2;
   cursor: pointer;
@@ -371,13 +380,14 @@ input[type="number"],
 input[type="search"],
 input:not([type]),
 select {
-  padding: 7px 10px;
+  height: 32px;
+  padding: 0 10px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
   background: var(--surface-2);
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: var(--fs-md);
   line-height: 1.4;
   transition:
     border-color var(--duration) var(--ease-out),
@@ -413,53 +423,7 @@ select {
 
 label {
   color: var(--ink-subtle);
-  font-size: 12px;
-}
-
-/* 文件选择: 标签本身是按钮外观, 原生控件保持可命中。 */
-label.file {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 6px 10px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
-  background: var(--surface-1);
-  color: var(--ink-muted);
-  font-size: 12px;
-  cursor: pointer;
-  transition:
-    background-color var(--duration) var(--ease-out),
-    border-color var(--duration) var(--ease-out);
-}
-
-label.file:hover {
-  border-color: var(--hairline-strong);
-  background: var(--surface-2);
-}
-
-label.file input[type="file"] {
-  max-width: 13rem;
-  color: var(--ink-subtle);
-  font-family: var(--font-sans);
-  font-size: 12px;
-}
-
-label.file input[type="file"]::file-selector-button {
-  margin-right: var(--space-2);
-  padding: 4px 8px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  color: var(--ink);
-  font-family: var(--font-sans);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-label.file input[type="file"]::file-selector-button:hover {
-  border-color: var(--hairline-strong);
-  background: var(--surface-3);
+  font-size: var(--fs-sm);
 }
 
 /* 自定义文件按钮: 隐藏原生 input, 避免 "No file selected" 文案与反馈缺失;
@@ -480,12 +444,13 @@ label.file-button {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  padding: 8px 12px;
+  height: 32px;
+  padding: 0 12px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
   background: var(--surface-1);
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--fs-md);
   font-weight: 500;
   line-height: 1.2;
   cursor: pointer;
@@ -580,7 +545,7 @@ label.file-button:focus-within {
   align-self: flex-end;
   margin-bottom: 2px;
   color: var(--ink-subtle);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   letter-spacing: 0.12em;
   line-height: 1;
@@ -595,7 +560,7 @@ label.file-button:focus-within {
   min-width: 0;
   margin-left: auto;
   color: var(--ink-subtle);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   white-space: nowrap;
 }
 
@@ -617,7 +582,7 @@ label.file-button:focus-within {
 
 .topbar-actions button {
   padding: 6px 12px;
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 
 /* 主题切换: 紧凑次级按钮, hover 只给暖边框; 不与橙色 CTA 抢视觉。 */
@@ -625,7 +590,7 @@ label.file-button:focus-within {
   gap: var(--space-1);
   padding: 6px 10px;
   color: var(--ink-muted);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .topbar-actions .theme-toggle:hover:not(:disabled) {
@@ -679,7 +644,7 @@ label.file-button:focus-within {
   padding: var(--space-2) var(--space-4);
   border-top: 1px solid var(--hairline);
   color: var(--ink-tertiary);
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 
 /* ---------- 左栏 ---------- */
@@ -706,7 +671,7 @@ label.file-button:focus-within {
 
 .rail-head h2 {
   color: var(--ink-subtle);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -732,7 +697,7 @@ label.file-button:focus-within {
   background: transparent;
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: var(--fs-md);
   text-align: left;
   cursor: pointer;
   transition:
@@ -771,7 +736,7 @@ label.file-button:focus-within {
 .session-key {
   overflow: hidden;
   color: var(--ink);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -796,12 +761,12 @@ label.file-button:focus-within {
 
 .rail .card-head strong,
 .rail .card-head code {
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .rail .card button {
   padding: 5px 9px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .rail .card .controls {
@@ -831,7 +796,7 @@ label.file-button:focus-within {
 }
 
 .card-head strong {
-  font-size: 16px;
+  font-size: var(--fs-lg);
   font-weight: 600;
   letter-spacing: -0.2px;
 }
@@ -845,14 +810,13 @@ label.file-button:focus-within {
   border-radius: var(--radius-pill);
   background: var(--surface-2);
   color: var(--ink-muted);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   line-height: 1.5;
   white-space: nowrap;
 }
 
-.badge.playing,
-.badge.on {
+.badge.playing {
   border-color: var(--hairline);
   border-color: color-mix(in srgb, var(--success) 40%, var(--hairline));
   background: var(--surface-2);
@@ -876,20 +840,6 @@ label.file-button:focus-within {
   color: var(--danger);
 }
 
-.state-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-pill);
-  background: var(--surface-2);
-  color: var(--ink-muted);
-  font-size: 12px;
-}
-
-.state-badge.playing {
-  color: var(--success);
-}
 
 /* ---------- 状态点 ---------- */
 
@@ -914,10 +864,6 @@ label.file-button:focus-within {
 
 .status-dot.paused {
   background: var(--warning);
-}
-
-.status-dot.error {
-  background: var(--danger);
 }
 
 .topbar .status-dot {
@@ -952,7 +898,7 @@ label.file-button:focus-within {
 
 .quick-pace input {
   width: 72px;
-  font-family: var(--mono);
+  font-family: var(--font-mono);
 }
 
 .subcard {
@@ -970,7 +916,7 @@ label.file-button:focus-within {
   align-items: center;
   gap: 6px;
   color: var(--ink-subtle);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 /* ---------- 地图 ---------- */
@@ -993,7 +939,7 @@ label.file-button:focus-within {
 }
 
 .map-toolbar strong {
-  font-size: 14px;
+  font-size: var(--fs-base);
   font-weight: 600;
 }
 
@@ -1064,7 +1010,7 @@ input.search-input {
   background: transparent;
   color: var(--ink-muted);
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 400;
   line-height: 1.5;
   text-align: left;
@@ -1105,10 +1051,6 @@ input.search-input {
     var(--surface-1);
 }
 
-.detail-empty .muted {
-  color: var(--ink-subtle);
-}
-
 /* ---------- 流水线 / 日志 ---------- */
 
 .steps {
@@ -1127,7 +1069,7 @@ input.search-input {
   min-width: 0;
   color: var(--ink-subtle);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.5;
 }
 
@@ -1145,12 +1087,10 @@ input.search-input {
   white-space: nowrap;
 }
 
-.steps li.step-ok,
 .step-ok {
   color: var(--success);
 }
 
-.steps li.step-bad,
 .step-bad {
   color: var(--danger);
 }
@@ -1170,7 +1110,7 @@ pre.log {
   background: var(--surface-3);
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
@@ -1198,7 +1138,7 @@ pre.log {
   border-bottom: 1px solid var(--hairline);
   background: var(--surface-2);
   color: var(--ink-subtle);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   text-align: left;
   white-space: nowrap;
@@ -1207,7 +1147,7 @@ pre.log {
 .reg-table td {
   padding: 6px 8px;
   border-bottom: 1px solid var(--hairline);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   vertical-align: middle;
 }
 
@@ -1230,7 +1170,7 @@ pre.log {
   padding: 5px 7px;
   border-radius: var(--radius-sm);
   background: var(--surface-2);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .reg-table input.mono {
@@ -1244,7 +1184,7 @@ pre.log {
 
 .reg-table button {
   padding: 5px 9px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 /* ---------- 步频计算器 ---------- */
@@ -1264,7 +1204,7 @@ pre.log {
 .calc-result {
   color: var(--ink);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 500;
 }
 
@@ -1273,14 +1213,14 @@ pre.log {
 .note-ok {
   margin: 0;
   color: var(--success);
-  font-size: 13px;
+  font-size: var(--fs-md);
   font-weight: 500;
 }
 
 .err {
   margin: 0;
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 
 .warn {
@@ -1291,7 +1231,7 @@ pre.log {
   background: var(--surface-2);
   background: color-mix(in srgb, var(--warning) 10%, var(--surface-2));
   color: var(--warning);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .warn ul {
@@ -1306,7 +1246,7 @@ pre.log {
   border-radius: var(--radius-md);
   background: var(--surface-2);
   color: var(--ink-muted);
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 
 .banner.err {
@@ -1353,7 +1293,7 @@ pre.log {
 }
 
 .modal-head h2 {
-  font-size: 20px;
+  font-size: var(--fs-xl);
   letter-spacing: -0.4px;
 }
 
@@ -1364,7 +1304,7 @@ pre.log {
   background: var(--surface-1);
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .leaflet-container a {
@@ -1413,7 +1353,7 @@ pre.log {
   background: var(--surface-2);
   background: color-mix(in srgb, var(--surface-2) 88%, transparent);
   color: var(--ink-subtle);
-  font-size: 10px;
+  font-size: var(--fs-xs);
 }
 
 .leaflet-container .leaflet-control-attribution a {
@@ -1469,7 +1409,7 @@ pre.log {
 
 .leaflet-popup-content {
   margin: 10px 12px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.5;
 }
 
@@ -1488,7 +1428,7 @@ pre.log {
   background: var(--surface-2);
   color: var(--ink);
   box-shadow: none;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .leaflet-tooltip-top::before {

@@ -58,13 +58,18 @@ pub(crate) async fn get_fleet(State(state): State<Arc<AppState>>) -> Response {
             })
         })
         .collect();
-    let discovered: Vec<Value> = state
-        .fleet
-        .discovery()
-        .devices()
-        .iter()
-        .map(|info| serde_json::to_value(DeviceDto::new(info)).unwrap_or(Value::Null))
-        .collect();
+    let discovered: Vec<Value> = {
+        let discovery = state.fleet.discovery();
+        discovery
+            .devices()
+            .iter()
+            .map(|info| {
+                let serial = discovery.serial_of(&info.serial);
+                serde_json::to_value(DeviceDto::new(info).with_serial(serial))
+                    .unwrap_or(Value::Null)
+            })
+            .collect()
+    };
     let wifi: Vec<serde_json::Value> = state
         .fleet
         .discovery()

@@ -145,6 +145,24 @@ impl Adb {
         Ok(state_from(&out.text))
     }
 
+    /// `adb -s <udid> get-serialno` — 把 IP/mDNS 形式的 udid 解析成物理序列号,
+    /// 供发现层合并同一设备的多个 transport 条目。
+    ///
+    /// # Errors
+    /// [`Error::CommandFailed`] / spawn / timeout (设备不可达或 udid 非法)。
+    pub async fn get_serialno(&self, udid: &str) -> Result<String, Error> {
+        let args = ["-s", udid, "get-serialno"];
+        let out = self.run(&args, COMMAND_TIMEOUT).await?;
+        if out.exit_code != 0 || out.text.trim().is_empty() {
+            return Err(Error::CommandFailed {
+                args: args.iter().map(ToString::to_string).collect(),
+                exit: out.exit_code,
+                text: out.text,
+            });
+        }
+        Ok(out.text.trim().to_owned())
+    }
+
     /// 语义层 shell: `adb -s <serial> shell <args>`。
     /// 成败判断 = android.py:92-95: 退出码非零 (无特判豁免) **或** 输出 (小写化) 含
     /// "error:" / "exception" / "failed" / "cannot connect" / "unknown command"

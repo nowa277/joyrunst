@@ -9,6 +9,7 @@
 //! - 非 ValueError 类错误 → state=error (playback.py:222-226)
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -161,6 +162,9 @@ pub struct Discovery {
     error: Arc<Mutex<Option<String>>>,
     /// 无线调试 mDNS 服务 (配对/连接候选) — 独立于 devices 的 advisory 通道。
     wifi: Arc<Mutex<Vec<jr_adb::MdnsService>>>,
+    /// udid → 物理序列号缓存 (`get-serialno`, 每 udid 只解析一次)。
+    /// 用于把 IP/mDNS 条目合并成同一物理设备。
+    serials: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl Discovery {
@@ -171,6 +175,7 @@ impl Discovery {
             devices: Arc::new(Mutex::new(Vec::new())),
             error: Arc::new(Mutex::new(None)),
             wifi: Arc::new(Mutex::new(Vec::new())),
+            serials: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -181,11 +186,13 @@ impl Discovery {
             devices: Arc::new(Mutex::new(Vec::new())),
             error: Arc::new(Mutex::new(None)),
             wifi: Arc::new(Mutex::new(Vec::new())),
+            serials: Arc::new(Mutex::new(HashMap::new())),
         };
         let adb2 = Arc::clone(&adb);
         let devices = Arc::clone(&this.devices);
         let error = Arc::clone(&this.error);
         let wifi = Arc::clone(&this.wifi);
+        let serials = Arc::clone(&this.serials);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(3));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -193,6 +200,22 @@ impl Discovery {
                 ticker.tick().await;
                 match adb2.devices().await {
                     Ok(list) => {
+                        // 每个 udid 只解析一次物理序列号 (失败下轮重试);
+                        // IP/mDNS 条目靠它合并成同一台设备。
+                        for device in &list {
+                            let known = serials
+                                .lock()
+                                .expect("discovery serials lock poisoned")
+                                .contains_key(&device.serial);
+                            if !known
+                                && let Ok(serial) = adb2.get_serialno(&device.serial).await
+                            {
+                                serials
+                                    .lock()
+                                    .expect("discovery serials lock poisoned")
+                                    .insert(device.serial.clone(), serial);
+                            }
+                        }
                         *devices.lock().expect("discovery devices lock poisoned") = list;
                         *error.lock().expect("discovery error lock poisoned") = None;
                     }
@@ -208,6 +231,16 @@ impl Discovery {
             }
         });
         this
+    }
+
+    /// udid 的物理序列号 (缓存未命中返回 None, 下轮发现会补上)。
+    #[must_use]
+    pub fn serial_of(&self, udid: &str) -> Option<String> {
+        self.serials
+            .lock()
+            .expect("discovery serials lock poisoned")
+            .get(udid)
+            .cloned()
     }
 
     /// 最近一轮发现的设备。

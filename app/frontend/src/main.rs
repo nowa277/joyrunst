@@ -99,6 +99,9 @@ struct DiscoveredDevice {
     platform: String,
     #[serde(rename = "type")]
     kind: String,
+    /// 物理序列号 (`get-serialno`; 未解析完成前为空)。
+    #[serde(default)]
+    serial: Option<String>,
 }
 
 /// 登记表行 — 与 jr-registry `DeviceEntry` 对齐 (M3 起可编辑)。
@@ -318,20 +321,6 @@ fn guard_status(fleet: &Option<FleetData>, key: &str) -> String {
     }
 }
 
-/// ':' 视为 WiFi address, 否则按 USB udid。
-fn connect_body(platform: &str, target: &str) -> String {
-    let platform = if platform.is_empty() {
-        "android"
-    } else {
-        platform
-    };
-    if target.contains(':') {
-        json!({"platform": platform, "address": target}).to_string()
-    } else {
-        json!({"platform": platform, "udid": target}).to_string()
-    }
-}
-
 // ---------- HTTP: 契约语义 ----------
 
 fn error_text(v: &Value) -> Option<String> {
@@ -519,6 +508,59 @@ fn run_guard_action(
             Err(e) => card_error.set(Some(e)),
         }
     });
+}
+
+/// 成功提示条 — 统一 note-ok 样式与空态隐藏 (全站 ~8 处共用)。
+#[component]
+fn NoteOk(note: RwSignal<Option<String>>) -> impl IntoView {
+    view! {
+        <Show when=move || note.get().is_some()>
+            <p class="note-ok">{move || note.get().unwrap_or_default()}</p>
+        </Show>
+    }
+}
+
+/// 失败提示条 — 统一 err 样式与空态隐藏。
+#[component]
+fn ErrNote(error: RwSignal<Option<String>>) -> impl IntoView {
+    view! {
+        <Show when=move || error.get().is_some()>
+            <p class="err">{move || error.get().unwrap_or_default()}</p>
+        </Show>
+    }
+}
+
+/// 流水线/预检步骤列表 — pipeline 与设备卡共用同一渲染 (✔/✘ + mono + detail)。
+#[component]
+fn StepList(
+    steps: RwSignal<Vec<StepInfo>>,
+    #[prop(default = "")] extra_class: &'static str,
+) -> impl IntoView {
+    let ul_class = format!("steps {extra_class}");
+    view! {
+        <ul class=ul_class>
+            {move || {
+                steps
+                    .get()
+                    .into_iter()
+                    .map(|item| {
+                        let StepInfo { step, ok, detail } = item;
+                        let detail_text = detail.unwrap_or_default();
+                        let has_detail = !detail_text.is_empty();
+                        view! {
+                            <li class=move || if ok { "step-ok" } else { "step-bad" }>
+                                {if ok { "✔ " } else { "✘ " }}
+                                <code>{step}</code>
+                                <Show when=move || has_detail>
+                                    <span class="muted">" — " {detail_text.clone()}</span>
+                                </Show>
+                            </li>
+                        }
+                    })
+                    .collect_view()
+            }}
+        </ul>
+    }
 }
 
 /// 一键流水线 (run / stop-pipeline): 409 或 confirm_required → window.confirm
@@ -1667,28 +1709,7 @@ fn SessionCard(
             </div>
 
             <Show when=move || !pipeline_steps.get().is_empty()>
-                <ul class="steps pipeline-steps">
-                    {move || {
-                        pipeline_steps
-                            .get()
-                            .into_iter()
-                            .map(|step| {
-                                let StepInfo { step, ok, detail } = step;
-                                let detail = detail.unwrap_or_default();
-                                let has_detail = !detail.is_empty();
-                                view! {
-                                    <li class=move || if ok { "step-ok" } else { "step-bad" }>
-                                        {if ok { "✔ " } else { "✘ " }}
-                                        <code>{step}</code>
-                                        <Show when=move || has_detail>
-                                            <span class="muted">" — " {detail.clone()}</span>
-                                        </Show>
-                                    </li>
-                                }
-                            })
-                            .collect_view()
-                    }}
-                </ul>
+                <StepList steps=pipeline_steps extra_class="pipeline-steps" />
             </Show>
 
             <div class="row file-row">
@@ -1820,12 +1841,8 @@ fn SessionCard(
                 fleet_error=fleet_error
             />
 
-            <Show when=move || card_note.get().is_some()>
-                <p class="note-ok">{move || card_note.get().unwrap_or_default()}</p>
-            </Show>
-            <Show when=move || card_error.get().is_some()>
-                <p class="err">{move || card_error.get().unwrap_or_default()}</p>
-            </Show>
+            <NoteOk note=card_note />
+            <ErrNote error=card_error />
         </article>
     }
 }
@@ -2411,9 +2428,7 @@ fn MapPanel(
                     </ul>
                 </div>
             </Show>
-            <Show when=move || position_note.get().is_some()>
-                <p class="note-ok">{move || position_note.get().unwrap_or_default()}</p>
-            </Show>
+            <NoteOk note=position_note />
 
             <div class="row">
                 <label>
@@ -2523,6 +2538,37 @@ fn serial_wifi(data: Option<&FleetData>, serial: &str) -> Option<String> {
     })
 }
 
+/// `adb-<serial>-<suffix>._adb-tls-connect._tcp` 这类 mdns 设备条目 → 序列号。
+fn mdns_serial(udid: &str) -> Option<String> {
+    let rest = udid.strip_prefix("adb-")?;
+    let body = rest.split("._adb").next()?;
+    let dash = body.rfind('-')?;
+    let serial = &body[..dash];
+    (!serial.is_empty()).then(|| serial.to_owned())
+}
+
+/// mdns 设备条目对应 adb mdns services 里的 address (同 service name)。
+fn mdns_address(data: Option<&FleetData>, udid: &str) -> Option<String> {
+    data.and_then(|data| {
+        data.wifi
+            .iter()
+            .find(|service| service.name == udid)
+            .map(|service| service.address.clone())
+    })
+}
+
+/// 设备条目的局域网地址: IP 型 udid 直接用; USB 序列号查登记表;
+/// mdns 条目按 service name 反查 address。
+fn device_ip(data: Option<&FleetData>, udid: &str) -> Option<String> {
+    if is_wifi_udid(udid) {
+        return Some(udid.to_owned());
+    }
+    if let Some(wifi) = serial_wifi(data, udid) {
+        return Some(wifi);
+    }
+    mdns_address(data, udid)
+}
+
 /// 发现设备去重: 同一物理设备 (USB 序列号 ↔ WiFi 地址) 只显示一张卡,
 /// 有局域网 IPv4:port 的代表卡优先。
 fn dedupe_devices(data: Option<&FleetData>) -> Vec<DiscoveredDevice> {
@@ -2532,15 +2578,26 @@ fn dedupe_devices(data: Option<&FleetData>) -> Vec<DiscoveredDevice> {
     let mut chosen: std::collections::BTreeMap<String, DiscoveredDevice> =
         std::collections::BTreeMap::new();
     for device in &data.discovered {
-        let canonical = if is_wifi_udid(&device.udid) {
-            format!("ip:{}", device.udid)
-        } else if let Some(wifi) = serial_wifi(Some(data), &device.udid) {
-            format!("ip:{wifi}")
+        // 同一物理设备可能同时以 IP / mDNS / USB 三种 udid 出现;
+        // get-serialno 解析出的序列号是唯一可靠的合并键。
+        let canonical = if let Some(serial) = device
+            .serial
+            .as_deref()
+            .map(str::trim)
+            .filter(|serial| !serial.is_empty())
+        {
+            format!("phys:{serial}")
         } else {
-            format!("serial:{}", device.udid)
+            match device_ip(Some(data), &device.udid) {
+                Some(ip) => format!("ip:{ip}"),
+                None => match mdns_serial(&device.udid) {
+                    Some(serial) => format!("serial:{serial}"),
+                    None => format!("serial:{}", device.udid),
+                },
+            }
         };
         let entry = chosen.entry(canonical).or_insert_with(|| device.clone());
-        // 同一物理设备: 局域网地址代表卡优先。
+        // 同一物理设备: 局域网地址代表卡优先 (显示名即 IPv4:port)。
         if !is_wifi_udid(&entry.udid) && is_wifi_udid(&device.udid) {
             *entry = device.clone();
         }
@@ -2781,12 +2838,8 @@ fn CadenceCalculator(
                     <span class="muted small">"写入中…"</span>
                 </Show>
             </div>
-            <Show when=move || calc_error.get().is_some()>
-                <p class="err">{move || calc_error.get().unwrap_or_default()}</p>
-            </Show>
-            <Show when=move || apply_note.get().is_some()>
-                <p class="note-ok">{move || apply_note.get().unwrap_or_default()}</p>
-            </Show>
+            <ErrNote error=calc_error />
+            <NoteOk note=apply_note />
         </div>
     }
 }
@@ -3120,12 +3173,8 @@ fn RegistryEditor(
             <span class="muted small">{move || format!("{} 行", edit_rows.get().len())}</span>
         </div>
 
-        <Show when=move || save_error.get().is_some()>
-            <p class="err">{move || save_error.get().unwrap_or_default()}</p>
-        </Show>
-        <Show when=move || save_note.get().is_some()>
-            <p class="note-ok">{move || save_note.get().unwrap_or_default()}</p>
-        </Show>
+        <ErrNote error=save_error />
+        <NoteOk note=save_note />
     }
 }
 
@@ -3141,8 +3190,9 @@ fn WifiCard(
     let kind = service.kind.clone();
     let name = service.name.clone();
     let address = service.address.clone();
+    // connect (_adb-tls-connect) 与 legacy (_adb) 都可用 adb connect 直连。
     let is_pairing = kind == "pairing";
-    let is_connect = kind == "connect";
+    let is_connect = kind == "connect" || kind == "legacy";
     // StoredValue 是 Copy — 让 on:click 闭包可 Copy (Show children 需要 Fn)
     let addr_sv = StoredValue::new(address);
 
@@ -3182,7 +3232,7 @@ fn WifiCard(
             match result {
                 Ok(_) => {
                     card_error.set(None);
-                    card_note.set(Some("配对成功 ✓ — 现在可点击连接".to_owned()));
+                    card_note.set(Some("配对成功 ✓ — 请在上方设备列表点击接入".to_owned()));
                     refresh_fleet(fleet, fleet_error);
                 }
                 Err(e) => card_error.set(Some(e)),
@@ -3212,12 +3262,8 @@ fn WifiCard(
                     <button on:click=do_connect disabled=move || busy.get()>"连接"</button>
                 </div>
             </Show>
-            <Show when=move || card_note.get().is_some()>
-                <p class="note-ok">{move || card_note.get().unwrap_or_default()}</p>
-            </Show>
-            <Show when=move || card_error.get().is_some()>
-                <p class="err">{move || card_error.get().unwrap_or_default()}</p>
-            </Show>
+            <NoteOk note=card_note />
+            <ErrNote error=card_error />
         </article>
     }
 }
@@ -3229,14 +3275,13 @@ fn DeviceCard(
     fleet_error: RwSignal<Option<String>>,
 ) -> impl IntoView {
     let udid = device.udid;
-    // StoredValue 是 Copy — 供 Show 闭包按值捕获 (与 udid 原始值比较用)。
-    let udid_sv = StoredValue::new(udid.clone());
     let platform = if device.platform.is_empty() {
         "android".to_owned()
     } else {
         device.platform
     };
     let kind = device.kind;
+    let device_serial = device.serial.clone();
 
     let device_error = RwSignal::new(None::<String>);
     let device_note = RwSignal::new(None::<String>);
@@ -3245,72 +3290,31 @@ fn DeviceCard(
     let done = RwSignal::new(false);
     let busy = RwSignal::new(false);
 
-    // 显示名: 局域网 IPv4:port 优先; USB 序列号从登记表 wifi 列补全。
+    // 显示名: 局域网 IPv4:port 优先 (IP udid / 登记表 wifi / mdns 反查)。
     let display = Signal::derive({
         let udid = udid.clone();
-        move || {
-            fleet.with(|data| {
-                if is_wifi_udid(&udid) {
-                    udid.clone()
-                } else {
-                    serial_wifi(data.as_ref(), &udid).unwrap_or_else(|| udid.clone())
-                }
-            })
-        }
+        move || fleet.with(|data| device_ip(data.as_ref(), &udid).unwrap_or_else(|| udid.clone()))
     });
 
-    let do_connect = {
+    // 唯一入口: 接入 = 完整流水线 (检查/安装/授权/登记/连接), 失败给出手动清单。
+    // 原 连接/预检 是它的子集, 已删 (onboard 内部含 connect 步骤)。
+    // 副标题: 物理序列号 (IP/mDNS 卡) 或原始 udid (显示名是补全 IP 时)。
+    let subtitle = Signal::derive({
         let udid = udid.clone();
-        let platform = platform.clone();
-        move |_| {
-            let body = connect_body(&platform, &udid);
-            busy.set(true);
-            device_error.set(None);
-            device_note.set(None);
-            spawn_local(async move {
-                let result = post_value("/api/fleet/connect", body).await;
-                busy.set(false);
-                match result {
-                    Ok(_) => {
-                        device_error.set(None);
-                        device_note.set(Some("已连接 ✓ — 会话已创建".to_owned()));
-                        refresh_fleet(fleet, fleet_error);
-                    }
-                    Err(e) => device_error.set(Some(e)),
+        move || {
+            let serial = device_serial
+                .as_deref()
+                .map(str::trim)
+                .filter(|serial| !serial.is_empty());
+            match serial {
+                Some(serial) if serial != udid => Some(serial.to_owned()),
+                _ => {
+                    let display = display.get_untracked();
+                    (display != udid).then(|| udid.clone())
                 }
-            });
+            }
         }
-    };
-
-    let do_prepare = {
-        let udid = udid.clone();
-        move |_| {
-            let body = json!({"serial": udid.clone()}).to_string();
-            busy.set(true);
-            device_error.set(None);
-            device_note.set(None);
-            steps.set(Vec::new());
-            manual.set(Vec::new());
-            done.set(false);
-            spawn_local(async move {
-                let result = post_value("/api/fleet/prepare", body).await;
-                busy.set(false);
-                match result {
-                    Ok(v) => {
-                        match serde_json::from_value::<OnboardResult>(v) {
-                            Ok(r) => {
-                                steps.set(r.steps);
-                                device_note.set(Some("预检完成 ✓ (结果见下方步骤)".to_owned()));
-                            }
-                            Err(e) => device_error.set(Some(format!("prepare 响应解析失败: {e}"))),
-                        }
-                        refresh_fleet(fleet, fleet_error);
-                    }
-                    Err(e) => device_error.set(Some(e)),
-                }
-            });
-        }
-    };
+    });
 
     let do_onboard = {
         let udid = udid.clone();
@@ -3333,7 +3337,7 @@ fn DeviceCard(
                                 manual.set(r.manual.unwrap_or_default());
                                 done.set(r.done);
                                 device_note.set(Some(if r.done {
-                                    "接入完成 ✓".to_owned()
+                                    "接入完成 ✓ — 会话已创建".to_owned()
                                 } else {
                                     "接入完成，需按下方提示手动处理".to_owned()
                                 }));
@@ -3353,53 +3357,25 @@ fn DeviceCard(
             <div class="card-head">
                 <code class="mono">{move || display.get()}</code>
                 <span class="badge">{kind.clone()}</span>
-                <Show when=move || display.get() != udid_sv.get_value()>
-                    <span class="muted mono small">{udid_sv.get_value()}</span>
+                <Show when=move || subtitle.get().is_some()>
+                    <span class="muted mono small">{move || subtitle.get().unwrap_or_default()}</span>
                 </Show>
                 <span class="muted">"platform: " {platform.clone()}</span>
             </div>
 
             <div class="controls">
-                <button on:click=do_connect disabled=move || busy.get()>"连接"</button>
-                <button class="secondary" on:click=do_prepare disabled=move || busy.get()>
-                    "预检"
-                </button>
-                <button class="secondary" on:click=do_onboard disabled=move || busy.get()>
-                    "接入"
+                <button class="primary" on:click=do_onboard disabled=move || busy.get()>
+                    "⚡ 接入"
                 </button>
                 <Show when=move || busy.get()>
                     <span class="muted small">"处理中…"</span>
                 </Show>
             </div>
 
-            <Show when=move || device_note.get().is_some()>
-                <p class="note-ok">{move || device_note.get().unwrap_or_default()}</p>
-            </Show>
+            <NoteOk note=device_note />
 
             <Show when=move || !steps.get().is_empty() || done.get()>
-                <ul class="steps">
-                    {move || {
-                        steps
-                            .get()
-                            .into_iter()
-                            .map(|step| {
-                                let StepInfo { step, ok, detail } = step;
-                                let detail = detail.unwrap_or_default();
-                                let has_detail = !detail.is_empty();
-                                let detail_text = detail;
-                                view! {
-                                    <li class=move || if ok { "step-ok" } else { "step-bad" }>
-                                        {if ok { "✓ " } else { "✗ " }}
-                                        <code>{step}</code>
-                                        <Show when=move || has_detail>
-                                            <span class="muted">" — " {detail_text.clone()}</span>
-                                        </Show>
-                                    </li>
-                                }
-                            })
-                            .collect_view()
-                    }}
-                </ul>
+                <StepList steps=steps />
                 <Show when=move || done.get()>
                     <p class="ok-text">"接入完成"</p>
                 </Show>
@@ -3420,9 +3396,7 @@ fn DeviceCard(
                 </div>
             </Show>
 
-            <Show when=move || device_error.get().is_some()>
-                <p class="err">{move || device_error.get().unwrap_or_default()}</p>
-            </Show>
+            <ErrNote error=device_error />
         </article>
     }
 }
