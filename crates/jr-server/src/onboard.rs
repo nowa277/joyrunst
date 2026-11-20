@@ -264,17 +264,35 @@ async fn run(state: &AppState, serial: &str) -> OnboardOutcome {
     register_if_missing(state, serial, &mut pipeline);
 
     // ⑩ 连接 (已有会话视为成功)。
-    if state.fleet.get(serial).is_some() {
+    let connected = if let Some(handle) = state.fleet.get(serial) {
         pipeline.step("connect", true, "会话已存在");
+        Some(handle)
     } else {
         match state
             .fleet
             .connect(Target::Udid(serial.to_owned()), AndroidOptions::default())
             .await
         {
-            Ok((key, _handle)) => pipeline.step("connect", true, format!("已连接: {key}")),
-            Err(error) => pipeline.step("connect", false, error.to_string()),
+            Ok((key, handle)) => {
+                pipeline.step("connect", true, format!("已连接: {key}"));
+                Some(handle)
+            }
+            Err(error) => {
+                pipeline.step("connect", false, error.to_string());
+                None
+            }
         }
+    };
+
+    // ⑪ 探测结果回写 registry: mode="auto" 时固化为实际注通道 (testprovider/settings)。
+    // 后续预置据此决定是否补 `secure location_mode 3` (settings 机型必需, pitfalls #1)。
+    if let Some(handle) = connected
+        && let Some(mode) = handle
+            .status()
+            .diagnostics
+            .and_then(|diagnostics| diagnostics.mode)
+    {
+        persist_probed_mode(state, serial, mode, &mut pipeline);
     }
 
     pipeline.finish()
@@ -333,6 +351,41 @@ async fn push_registered_face(
 }
 
 /// ⑨ 未登记设备 upsert; 已登记只报告 alias。
+/// ⑪ 探测结果回写: registry 条目 mode=="auto" 时固化为实际通道。
+fn persist_probed_mode(
+    state: &AppState,
+    serial: &str,
+    mode: jr_engine::ChannelMode,
+    pipeline: &mut Pipeline,
+) {
+    let mode_str = match mode {
+        jr_engine::ChannelMode::TestProvider => "testprovider",
+        jr_engine::ChannelMode::Settings => "settings",
+    };
+    let mut doc = load_doc_or_default(&state.registry);
+    let Some((alias, entry)) = doc
+        .entries
+        .iter_mut()
+        .find(|(_, entry)| matches_serial(entry, serial))
+    else {
+        return;
+    };
+    if entry.mode != "auto" {
+        pipeline.step("mode", true, format!("registry mode={} (不变)", entry.mode));
+        return;
+    }
+    entry.mode = mode_str.to_owned();
+    let alias = alias.clone();
+    match state.registry.save(&doc) {
+        Ok(()) => pipeline.step(
+            "mode",
+            true,
+            format!("registry[{alias}].mode -> {mode_str}"),
+        ),
+        Err(error) => pipeline.step("mode", false, format!("registry 回写失败: {error}")),
+    }
+}
+
 fn register_if_missing(state: &AppState, serial: &str, pipeline: &mut Pipeline) {
     let mut doc = load_doc_or_default(&state.registry);
     if let Some((alias, _)) = doc
