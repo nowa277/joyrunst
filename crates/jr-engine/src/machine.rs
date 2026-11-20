@@ -207,9 +207,7 @@ impl Discovery {
                                 .lock()
                                 .expect("discovery serials lock poisoned")
                                 .contains_key(&device.serial);
-                            if !known
-                                && let Ok(serial) = adb2.get_serialno(&device.serial).await
-                            {
+                            if !known && let Ok(serial) = adb2.get_serialno(&device.serial).await {
                                 serials
                                     .lock()
                                     .expect("discovery serials lock poisoned")
