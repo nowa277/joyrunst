@@ -108,10 +108,10 @@ USB 插入 (adb devices 出现新 serial)
 
 ## M3 — 全功能 GUI + 脚本退役
 
-> **状态 (2026-11-20)**: 实现完成 + **华为真机 API/流水线验收通过** (20 项, 4 问题已修复
-> 并回归全绿: per-key settings/face+cadence registry 同步/wifi adbd 重试/崩溃续跑)。
-> GUI 无头 Chrome 全链路测试进行中; 真机记录见 `docs/M3-ACCEPTANCE.md` §4。
-> 脚本退役映射见 `docs/SCRIPTS-RETIRED.md`。
+> **状态 (2026-11-20)**: ✅ **已关闭** — 实现完成; 华为真机 API/流水线 20 项 + GUI 13 项
+> 全过 (修复 per-key settings/face+cadence registry 同步/wifi adbd 重试/崩溃续跑 +
+> 步频提示/导出名 后回归全绿)。验收记录: `docs/M3-ACCEPTANCE.md` §4;
+> 脚本退役映射: `docs/SCRIPTS-RETIRED.md`。
 
 **目标**: GUI 覆盖 RS 页 (地图编辑/参数表单/导入导出) + 控制台 (总览/流水线/事件流/
 registry 编辑/设备日志/人脸/步频) 全部能力; WebUI API 等价; scripts 退役。

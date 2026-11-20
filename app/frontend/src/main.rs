@@ -933,6 +933,7 @@ fn SessionCard(
     fleet_error: RwSignal<Option<String>>,
 ) -> impl IntoView {
     let card_error = RwSignal::new(None::<String>);
+    let card_note = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let (cadence, set_cadence) = signal(String::new());
     let route_editor_open = RwSignal::new(false);
@@ -1116,12 +1117,14 @@ fn SessionCard(
             let key = key.clone();
             busy.set(true);
             card_error.set(None);
+            card_note.set(None);
             spawn_local(async move {
                 let result = post_value(&format!("/api/fleet/{key}/step-cadence"), body).await;
                 busy.set(false);
                 match result {
                     Ok(_) => {
                         card_error.set(None);
+                        card_note.set(Some(format!("已应用步频 {} 步/分", raw.trim())));
                         refresh_fleet(fleet, fleet_error);
                     }
                     Err(e) => card_error.set(Some(e)),
@@ -1419,6 +1422,9 @@ fn SessionCard(
                 fleet_error=fleet_error
             />
 
+            <Show when=move || card_note.get().is_some()>
+                <p class="note-ok">{move || card_note.get().unwrap_or_default()}</p>
+            </Show>
             <Show when=move || card_error.get().is_some()>
                 <p class="err">{move || card_error.get().unwrap_or_default()}</p>
             </Show>
@@ -1795,7 +1801,13 @@ fn RouteEditor(
             return;
         }
         let route_name = name.get_untracked();
-        let filename = format!("{}.gpx", safe_filename(&route_name));
+        // 名称已以 .gpx/.GPX 结尾时不再叠加后缀 (导入文件名会带 .gpx)。
+        let stem = safe_filename(&route_name);
+        let stem = stem
+            .strip_suffix(".gpx")
+            .or_else(|| stem.strip_suffix(".GPX"))
+            .unwrap_or(&stem);
+        let filename = format!("{stem}.gpx");
         let document = gpx_text(&route_name, &route);
         match download_text(&filename, "application/gpx+xml", &document) {
             Ok(()) => {

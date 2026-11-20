@@ -1,7 +1,8 @@
 # M3 验收 — 全功能 GUI + 脚本退役
 
-> 状态: 🚧 实现完成, 待真机验收 (2026-11-20)。真机验收待用户时间窗; 本文件固化
-> 覆盖矩阵与步骤, 结果逐项记录于 §4 (不造假绿)。
+> 状态: ✅ **验收通过 (2026-11-20)** — 华为真机 API/流水线 20 项 + GUI 13 项全过
+> (修复 4 项服务端/引擎问题 + 2 项 GUI 偏差后回归全绿); 唯一 SKIP: 熄屏下蓝点视觉取证
+> (以 `jrpos` 连续变化替代, M1/M2 已亮屏验证)。结果见 §4。
 > 相关: `docs/SCRIPTS-RETIRED.md` (脚本→功能映射), `docs/background/protocol.md` §9
 > (M3 端点契约), `docs/M2-ACCEPTANCE.md` (前置里程碑记录)。
 
@@ -99,9 +100,33 @@ cargo run -p jr-server --example mock_server   # curl 冒烟: fleet/run/stop-pip
 | 地点搜索 (真实 Nominatim) | ✅ | 5 条结果; 空/超长 400 |
 | registry 往返 + 自动备份 | ✅ | 内容等价, bak 轮换 |
 
-### 4.2 桌面 GUI (headless Chrome + 真实后端)
+### 4.2 桌面 GUI (headless Chrome + 真实后端, 2026-11-20)
 
-> 进行中 — 待 GUI 测试代理报告后补录 (地图编辑/草稿/搜索/一键 confirm/日志/
-> 步频/登记表)。
+方式: playwright-core + 系统 Chrome 无头 (1280×900), 真实鼠标/键盘/文件上传/
+download/`window.confirm` accept; 前端 `http://127.0.0.1:1420` → 后端 8820 → 华为真机。
 
-> 真机验收由用户在场/授权执行; 不造假绿。失败项贴原始输出。
+| # | 用例 | 结果 | 备注 |
+|---|---|---|---|
+| 1 | 干净加载 (0 console.error/pageerror) | ✅ | 设备/登记表华为条目可见 |
+| 2 | GUI 连接 → ready, mode=settings | ✅ | diagnostics 与 registry 一致 |
+| 3 | 地图点击加点×3 / marker / polyline / 拖拽 / 清空 / 撤销 | ✅ | 历史含拖拽快照 — 撤销一次回退拖拽, 第二次删点 (操作级 undo, 有意) |
+| 4 | 草稿自动保存 + reload 恢复 + 空草稿 | ✅ | 3 点恢复; 清空 reload 后 0 点 |
+| 5 | 保存路线到会话 | ✅ | route.points 与编辑器逐点一致 (1e-9) |
+| 6 | GPX 导入 (8 点) + 导出 8 位小数 | ✅ | 修复导出名重复 `.gpx.gpx` 后回归 `playground_loop.gpx` |
+| 7 | 地点搜索 5 条 + 选中平移 + 定位到此处 | ✅ | current 与搜索结果完全一致 |
+| 8 | ⚡一键开跑 (14 步全 ✔) | ✅ | 设备 feed=1, jrpos 持续变化, 里程增长 |
+| 9 | ⏹一键停止 (confirm 对话框 accept) | ✅ | 5 步全 ✔; 会话清空; feed=0/jrpos=null |
+| 10 | 设备日志 | ✅ | 40 行 jrpatch.log |
+| 11 | 步频计算器默认 131/1.70m + 联动 + 应用 | ✅ | 手动应用补成功提示后回归通过; registry 同步 |
+| 12 | 登记表编辑保存/恢复 | ✅ | speed 12.34→13.33 往返, 备份轮换 |
+| 13 | 异常呈现 (playing 保存路线 400 / 空搜索) | ✅ | RS 原文文案 |
+
+其他观察 (不计失败): OSM 瓦片关闭页面时 6 次 ERR_ABORTED (截图已渲染); 应用步频后
+登记表 UI 需下一轮轮询/重新载入才显示新值 (API/registry 已即时); `/api/fleet` 的
+mDNS wifi 条目为 best-effort (WiFi 开通与按地址连接已验证)。
+
+### 4.3 结论
+
+M3 验收通过: 华为真机 API/流水线 20 项 + 修复回归全 PASS; GUI 13 项全 PASS
+(2 处偏差修复后回归通过)。唯一 SKIP 项: 手机屏幕全程熄灭, "app 蓝点" 视觉取证
+以 `jrpos` 连续变化替代 (M1/M2 已在亮屏下验证过蓝点)。

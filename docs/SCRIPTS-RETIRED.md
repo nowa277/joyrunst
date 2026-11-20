@@ -8,14 +8,14 @@
 
 | 脚本 | paceghost 职责 | runst 替代 | 状态 |
 |---|---|---|---|
-| `joyrun_up.sh` | 一键启动 WebUI+RS+预置+连接+参数+守卫+注入 | GUI「⚡一键开跑」(POST `/api/fleet/{key}/run`) + 接入向导 | 🧪 |
-| `joyrun_down.sh` | 对称停止 (守卫+注入+断连) | GUI「⏹一键停止」(POST `/api/fleet/{key}/stop-pipeline`) | 🧪 |
+| `joyrun_up.sh` | 一键启动 WebUI+RS+预置+连接+参数+守卫+注入 | GUI「⚡一键开跑」(POST `/api/fleet/{key}/run`) + 接入向导 | ✅ |
+| `joyrun_down.sh` | 对称停止 (守卫+注入+断连) | GUI「⏹一键停止」(POST `/api/fleet/{key}/stop-pipeline`) | ✅ |
 | `joyrun_switch.sh` | 切设备 (停所有实例→预置→连目标) | fleet 会话模型天然免切换: 每设备独立会话; 点该设备卡即可 | ✅ |
 | `joyrun_new_device.sh` | 新机接入 (装包/权限/人脸/tcpip/登记/实例) | GUI「接入」(onboard 10 步) + 「WiFi 开通」(wifi-enable) | ✅ |
 | `joyrun_wifi.sh` | WiFi adb 开通/重连 | 「WiFi 开通」端点 (tcpip+connect+登记) + mDNS 无线调试发现/配对 (connect 条目一键连) | ✅ |
 | `face_set.sh` | magick 裁剪 + push 人脸图 | GUI 会话卡「上传人脸图」(30MB, magick 管线) | ✅ |
 | `face_watch.py` | 人脸弹窗轮询→点确定 | 内置守卫 (jr-guard, guard-start, GUI 开关) | ✅ |
-| `stride_sync.py` | 速度→步频同步 | GUI 步频计算器 (同公式 + 横摆增益, cadence-applied) | 🧪 |
+| `stride_sync.py` | 速度→步频同步 | GUI 步频计算器 (同公式 + 横摆增益, cadence-applied) | ✅ |
 | `rs_instance.sh` / systemd `route-studio@.service` | 每设备一实例启动器 | 单守护进程 Fleet (无需 systemd 模板) | ✅ (退役) |
 
 ## WebUI (paceghost/webui) — 被 Tauri GUI 整体替代
@@ -46,4 +46,5 @@
 ## 迁移期状态
 
 - paceghost 仓库保持原样 (生产兜底), 本表仅登记 runst 的替代入口。
-- 待 M3 真机验收通过后, 日常操作全部转向 runst; paceghost 的 systemd 实例可停用。
+- **M3 验收已通过 (2026-11-20)**: 日常操作 (开机→连接→开跑→人脸→停止→换设备→
+  新设备接入) 全部可走 runst GUI; paceghost 的 systemd 实例可停用, 原页面留作兜底。
