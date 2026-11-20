@@ -1843,13 +1843,18 @@ name = "jr-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "http",
  "http-body-util",
  "jr-adb",
  "jr-core",
  "jr-engine",
+ "jr-guard",
+ "jr-preset",
+ "jr-registry",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tower",

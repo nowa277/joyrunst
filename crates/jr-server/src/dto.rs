@@ -95,7 +95,7 @@ impl RouteDto {
 
 /// 发现列表单设备 (playback.py:258-275); `Missing` 状态已被上游过滤。
 #[derive(Debug, Serialize)]
-struct DeviceDto {
+pub(crate) struct DeviceDto {
     udid: String,
     platform: &'static str,
     #[serde(rename = "type")]
@@ -103,7 +103,8 @@ struct DeviceDto {
 }
 
 impl DeviceDto {
-    fn new(info: &DeviceInfo) -> Self {
+    /// RS `devices` 单项映射 (fleet `discovered` 复用同一形态)。
+    pub(crate) fn new(info: &DeviceInfo) -> Self {
         Self {
             udid: info.serial.clone(),
             platform: "android",

@@ -11,7 +11,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use jr_engine::{ChannelMode, DeviceActor, Discovery, mock::MockSpawner};
+use jr_engine::{ChannelMode, ChannelSpawner, Fleet, WatchdogPolicy, mock::MockSpawner};
 
 fn main() {
     tracing_subscriber::fmt()
@@ -23,11 +23,27 @@ fn main() {
         .build()
         .expect("tokio runtime");
     rt.block_on(async move {
-        // DeviceActor::spawn/Discovery::spawn 需要 tokio runtime 上下文
-        let spawner = Arc::new(MockSpawner::new(ChannelMode::Settings));
+        // Fleet::new/Discovery::spawn 需要 tokio runtime 上下文
+        let state_dir = std::env::temp_dir().join("jr-server-mock");
+        if let Err(error) = std::fs::create_dir_all(&state_dir) {
+            eprintln!("state dir unavailable: {error}");
+            return;
+        }
+        let spawner: Arc<dyn ChannelSpawner> = Arc::new(MockSpawner::new(ChannelMode::Settings));
         let adb = Arc::new(jr_adb::Adb::from_path(PathBuf::from("/nonexistent")));
-        let handle = DeviceActor::spawn(spawner, adb, Discovery::offline(), None);
-        match jr_server::serve(handle, 8820).await {
+        let fleet = Fleet::new(
+            spawner,
+            Arc::clone(&adb),
+            Some(state_dir.clone()),
+            WatchdogPolicy::default(),
+        );
+        let state = jr_server::AppState::new(
+            fleet,
+            adb,
+            state_dir.join("devices.json"),
+            state_dir.join("face"),
+        );
+        match jr_server::serve(state, 8820).await {
             Ok(()) => println!("mock server exited"),
             Err(err) => eprintln!("mock server failed: {err}"),
         }

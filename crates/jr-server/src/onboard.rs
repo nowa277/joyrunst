@@ -1,0 +1,396 @@
+//! `POST /api/fleet/onboard` — 新设备接入编排 (对照 `joyrun_new_device.sh`:
+//! 装包 → 权限/appop → 预置 → 人脸 → 登记 → 连接)。
+//!
+//! 自动步骤失败不中断后续可诊断步骤; 需要人工介入的节点以 `manual` 列表返回
+//! (步骤 ok=false, detail 给出取证/操作指引)。`done` 表示全部自动步骤成功
+//! (人工节点不计入; 登录检查恒为人工节点)。
+
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+use axum::{
+    body::Bytes,
+    extract::State,
+    response::{IntoResponse, Response},
+};
+use jr_adb::{Adb, DeviceState};
+use jr_engine::{AndroidOptions, Target};
+use jr_preset::{PACKAGE, preset, push_face};
+use jr_registry::{DeviceEntry, RegistryDoc};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::{
+    AppState,
+    fleet::{find_entry, load_doc_or_default, matches_serial, preset_params},
+    guard::{ApiError, json_ok, parse_object},
+};
+
+/// 直连 adb 步骤超时。
+const STEP_TIMEOUT: Duration = Duration::from_secs(15);
+/// 安装 APK 的单次超时 — 大包推送可能远超普通 shell 步骤。
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// 需要 `pm grant` 的运行时权限 (joyrun_new_device.sh:48-51)。
+const PERMISSIONS: [&str; 4] = [
+    "android.permission.CAMERA",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACTIVITY_RECOGNITION",
+];
+
+/// `POST /api/fleet/onboard` — `{serial}` → `{steps, done, manual}`。
+pub(crate) async fn post_onboard(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+    let data = match parse_object(&body) {
+        Ok(data) => data,
+        Err(error) => return error.into_response(),
+    };
+    let Some(serial) = data
+        .get("serial")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|serial| !serial.is_empty())
+    else {
+        return ApiError::bad_request("serial required").into_response();
+    };
+    json_ok(&run(&state, serial).await)
+}
+
+/// 单步结果 — 与 preset/guard 的步骤表同形。
+#[derive(Debug, Serialize)]
+struct StepDto {
+    step: String,
+    ok: bool,
+    detail: String,
+}
+
+/// 接入结果。
+#[derive(Debug, Serialize)]
+struct OnboardOutcome {
+    steps: Vec<StepDto>,
+    /// 全部自动步骤成功 (人工节点不计入)。
+    done: bool,
+    /// 待人工处理的节点名。
+    manual: Vec<String>,
+}
+
+/// 流水线累加器。
+struct Pipeline {
+    steps: Vec<StepDto>,
+    manual: Vec<String>,
+    auto_ok: bool,
+}
+
+impl Pipeline {
+    fn new() -> Self {
+        Self {
+            steps: Vec::new(),
+            manual: Vec::new(),
+            auto_ok: true,
+        }
+    }
+
+    fn step(&mut self, name: impl Into<String>, ok: bool, detail: impl Into<String>) {
+        if !ok {
+            self.auto_ok = false;
+        }
+        self.steps.push(StepDto {
+            step: name.into(),
+            ok,
+            detail: detail.into(),
+        });
+    }
+
+    /// 人工节点: step 恒 ok=false; `blocking` 表示自动流程无法继续 (计入失败)。
+    fn manual_step(&mut self, name: &str, detail: impl Into<String>, blocking: bool) {
+        if blocking {
+            self.auto_ok = false;
+        }
+        self.steps.push(StepDto {
+            step: name.to_owned(),
+            ok: false,
+            detail: detail.into(),
+        });
+        self.manual.push(name.to_owned());
+    }
+
+    fn finish(self) -> OnboardOutcome {
+        OnboardOutcome {
+            steps: self.steps,
+            done: self.auto_ok,
+            manual: self.manual,
+        }
+    }
+}
+
+/// 编排主流程 (单次运行, 不持有共享锁)。
+async fn run(state: &AppState, serial: &str) -> OnboardOutcome {
+    let mut pipeline = Pipeline::new();
+    let adb = &state.adb;
+
+    // ① get-state — 未授权/离线时提前结束并给出人工节点。
+    match adb.get_state(serial).await {
+        Ok(DeviceState::Device) => pipeline.step("get-state", true, "device"),
+        Ok(DeviceState::Unauthorized) => {
+            pipeline.step(
+                "get-state",
+                false,
+                "设备未授权: 请在手机上确认 USB 调试授权",
+            );
+            pipeline.manual_step(
+                "需授权",
+                "在手机开发者选项/弹窗中允许 USB 调试后重试接入",
+                true,
+            );
+            return pipeline.finish();
+        }
+        Ok(other) => {
+            pipeline.step(
+                "get-state",
+                false,
+                format!("设备状态: {}", state_label(other)),
+            );
+            return pipeline.finish();
+        }
+        Err(error) => {
+            pipeline.step("get-state", false, error.to_string());
+            return pipeline.finish();
+        }
+    }
+
+    // ② pm path 检查 / 安装补丁包。
+    let installed = matches!(
+        adb.shell_checked(serial, &["pm", "path", PACKAGE], STEP_TIMEOUT)
+            .await,
+        Ok(output) if output.contains("package:")
+    );
+    if installed {
+        pipeline.step("install", true, format!("{PACKAGE} 已安装"));
+    } else {
+        install_apk(adb, serial, &mut pipeline).await;
+    }
+
+    // ③ pm grant ×4 (单条失败不中断其余权限)。
+    let mut failed_permissions = Vec::new();
+    for permission in PERMISSIONS {
+        if adb
+            .shell_checked(serial, &["pm", "grant", PACKAGE, permission], STEP_TIMEOUT)
+            .await
+            .is_err()
+        {
+            failed_permissions.push(permission);
+        }
+    }
+    if failed_permissions.is_empty() {
+        pipeline.step(
+            "pm grant ×4",
+            true,
+            "CAMERA/FINE/COARSE/ACTIVITY_RECOGNITION ok",
+        );
+    } else {
+        pipeline.step(
+            "pm grant ×4",
+            false,
+            format!("失败: {}", failed_permissions.join(", ")),
+        );
+    }
+
+    // ④ mock location appop。
+    match adb
+        .shell_checked(
+            serial,
+            &["appops", "set", PACKAGE, "android:mock_location", "allow"],
+            STEP_TIMEOUT,
+        )
+        .await
+    {
+        Ok(_) => pipeline.step("appops mock_location allow", true, "ok"),
+        Err(error) => pipeline.step("appops mock_location allow", false, error.to_string()),
+    }
+
+    // ⑤ 定位总开关 (vivo 类 ROM WiFi 重连会重置; 华为 cmd location 被裁剪 → 吞错)。
+    match adb
+        .shell_checked(
+            serial,
+            &["cmd", "location", "set-location-enabled", "true"],
+            STEP_TIMEOUT,
+        )
+        .await
+    {
+        Ok(_) => pipeline.step("set-location-enabled", true, "ok"),
+        Err(_) => pipeline.step(
+            "set-location-enabled",
+            true,
+            "cmd location unavailable (吞错)",
+        ),
+    }
+
+    // ⑥ 设备预置 (registry 参数或未登记默认)。
+    let doc = load_doc_or_default(&state.registry);
+    let params = find_entry(&doc, serial)
+        .map(preset_params)
+        .unwrap_or_default();
+    match preset(adb, serial, &params).await {
+        Ok(steps) => {
+            let ok = steps.iter().all(|step| step.ok);
+            let detail = if ok {
+                format!("{} 步全部成功", steps.len())
+            } else {
+                steps
+                    .iter()
+                    .filter(|step| !step.ok)
+                    .map(|step| format!("{}: {}", step.name, step.detail))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            };
+            pipeline.step("preset", ok, detail);
+        }
+        Err(error) => pipeline.step("preset", false, error.to_string()),
+    }
+
+    // ⑦ registry 配置了人脸 → 推送; 未配置跳过。
+    push_registered_face(state, serial, &doc, &mut pipeline).await;
+
+    // ⑧ 登录检查 — 人工节点 (jrdiag 取证指引)。
+    pipeline.manual_step(
+        "登录检查",
+        format!(
+            "打开补丁版 app 确认已登录; 取证: adb -s {serial} shell settings put global jrdiag 1, \
+             随后导出 {} 或 diag.txt",
+            jr_guard::MODULE_LOG
+        ),
+        false,
+    );
+
+    // ⑨ 未登记 → upsert (port=next_port, mode auto, cadence 131)。
+    register_if_missing(state, serial, &mut pipeline);
+
+    // ⑩ 连接 (已有会话视为成功)。
+    if state.fleet.get(serial).is_some() {
+        pipeline.step("connect", true, "会话已存在");
+    } else {
+        match state
+            .fleet
+            .connect(Target::Udid(serial.to_owned()), AndroidOptions::default())
+            .await
+        {
+            Ok((key, _handle)) => pipeline.step("connect", true, format!("已连接: {key}")),
+            Err(error) => pipeline.step("connect", false, error.to_string()),
+        }
+    }
+
+    pipeline.finish()
+}
+
+/// ② 未安装: `RUNST_APK` 存在则 `install -r`, 否则人工节点 (ok=false)。
+async fn install_apk(adb: &Adb, serial: &str, pipeline: &mut Pipeline) {
+    let configured = std::env::var_os("RUNST_APK").map(PathBuf::from);
+    let Some(apk) = configured.filter(|path| path.is_file()) else {
+        let detail = if std::env::var_os("RUNST_APK").is_some() {
+            "RUNST_APK 指向的 APK 不存在, 无法安装补丁包".to_owned()
+        } else {
+            "未安装补丁包: 设置 RUNST_APK 指向补丁 APK 后重试, 或手动安装".to_owned()
+        };
+        pipeline.manual_step("安装补丁包", detail, true);
+        return;
+    };
+    let apk_arg = apk.to_string_lossy().into_owned();
+    match adb
+        .run(&["-s", serial, "install", "-r", &apk_arg], INSTALL_TIMEOUT)
+        .await
+    {
+        Ok(output)
+            if output.exit_code == 0 && output.text.to_ascii_lowercase().contains("success") =>
+        {
+            pipeline.step("install", true, output.text);
+        }
+        Ok(output) => pipeline.step("install", false, output.text),
+        Err(error) => pipeline.step("install", false, error.to_string()),
+    }
+}
+
+/// ⑦ registry `face` 非空 → `jr_preset::push_face`。
+async fn push_registered_face(
+    state: &AppState,
+    serial: &str,
+    doc: &RegistryDoc,
+    pipeline: &mut Pipeline,
+) {
+    let Some(face) = find_entry(doc, serial)
+        .map(|entry| entry.face.as_str())
+        .filter(|face| !face.is_empty())
+    else {
+        pipeline.step("face", true, "registry 未配置人脸, 跳过");
+        return;
+    };
+    let path = std::path::Path::new(face);
+    if !path.is_file() {
+        pipeline.step("face", false, format!("registry 人脸文件不存在: {face}"));
+        return;
+    }
+    match push_face(&state.adb, serial, path).await {
+        Ok(detail) => pipeline.step("face", true, detail),
+        Err(error) => pipeline.step("face", false, error.to_string()),
+    }
+}
+
+/// ⑨ 未登记设备 upsert; 已登记只报告 alias。
+fn register_if_missing(state: &AppState, serial: &str, pipeline: &mut Pipeline) {
+    let mut doc = load_doc_or_default(&state.registry);
+    if let Some((alias, _)) = doc
+        .entries
+        .iter()
+        .find(|(_, entry)| matches_serial(entry, serial))
+    {
+        pipeline.step("registry", true, format!("已登记: {alias}"));
+        return;
+    }
+    let alias = unique_alias(&doc, serial);
+    let port = doc.next_port();
+    let entry = DeviceEntry {
+        serial: serial.to_owned(),
+        wifi: String::new(),
+        port,
+        mode: "auto".to_owned(),
+        cadence: 131,
+        speed_kmh: 13.33,
+        face: String::new(),
+        jrdevice: String::new(),
+    };
+    match doc
+        .upsert(&alias, entry)
+        .and_then(|()| state.registry.save(&doc))
+    {
+        Ok(()) => pipeline.step("registry", true, format!("已登记 {alias} (port={port})")),
+        Err(error) => pipeline.step("registry", false, error.to_string()),
+    }
+}
+
+/// 从 serial 派生合法 alias (`^[a-z][a-z0-9_]*$`), 冲突时追加序号。
+fn unique_alias(doc: &RegistryDoc, serial: &str) -> String {
+    let slug: String = serial
+        .chars()
+        .map(|c| c.to_ascii_lowercase())
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let base = if slug.is_empty() {
+        "dev_device".to_owned()
+    } else {
+        format!("dev_{slug}")
+    };
+    let mut candidate = base.clone();
+    let mut suffix = 2;
+    while doc.entries.iter().any(|(alias, _)| alias == &candidate) {
+        candidate = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+    candidate
+}
+
+/// [`DeviceState`] → 步骤 detail 文本。
+fn state_label(state: DeviceState) -> &'static str {
+    match state {
+        DeviceState::Device => "device",
+        DeviceState::Offline => "offline",
+        DeviceState::Unauthorized => "unauthorized",
+        DeviceState::Missing => "missing",
+    }
+}

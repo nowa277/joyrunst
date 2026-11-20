@@ -3,7 +3,10 @@
 //! 职责边界: 壳只负责进程与窗口生命周期; 业务全部走 jr-server (127.0.0.1:8820,
 //! RS `/api/*` 兼容面) — 前端与脚本共用同一 HTTP 代码路径。
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use tracing_subscriber::EnvFilter;
 
@@ -16,15 +19,36 @@ fn greet(name: &str) -> String {
     format!("你好, {name}! runst M1 桌面壳 (Tauri 2) 已就绪")
 }
 
+/// 运行时状态目录: `RUNST_HOME` → `~/.runst` (session/devices/face 的默认根)。
+fn runst_dir() -> PathBuf {
+    std::env::var_os("RUNST_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
+            PathBuf::from(home).join(".runst")
+        })
+}
+
 /// RS session 兼容状态文件位置: RUNST_STATE env → ~/.runst/session.json
 /// (格式与 RS `~/.ios-location-controller/session-*.json` 一致, 可互相种子)。
 fn state_path() -> PathBuf {
     std::env::var_os("RUNST_STATE")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
-            PathBuf::from(home).join(".runst").join("session.json")
-        })
+        .unwrap_or_else(|| runst_dir().join("session.json"))
+}
+
+/// 设备登记表: RUNST_REGISTRY env → ~/.runst/devices.json。
+fn registry_path() -> PathBuf {
+    std::env::var_os("RUNST_REGISTRY")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| runst_dir().join("devices.json"))
+}
+
+/// 人脸源图目录: RUNST_FACE_DIR env → ~/.runst/face。
+fn face_dir() -> PathBuf {
+    std::env::var_os("RUNST_FACE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| runst_dir().join("face"))
 }
 
 /// 应用入口: 初始化日志 → 构建 Tauri Builder → setup 钩子内托管 jr-server。
@@ -49,16 +73,29 @@ pub fn run() {
             );
             let port = JR_SERVER_PORT;
             let path = state_path();
+            // Fleet 的每设备 session 文件落在 `<状态目录>/session-<key>.json`。
+            let state_dir = path.parent().map(Path::to_path_buf);
+            if let Some(dir) = &state_dir
+                && let Err(error) = std::fs::create_dir_all(dir)
+            {
+                tracing::warn!(error = %error, dir = %dir.display(), "状态目录创建失败, 会话文件可能不可持久化");
+            }
+            let registry = registry_path();
+            let face = face_dir();
             tauri::async_runtime::spawn(async move {
-                // DeviceActor::spawn / Discovery::spawn 内部是 tokio::spawn,
-                // 必须 run 在 tokio 运行时上下文里 — tauri::async_runtime::spawn
+                // Fleet::new / Discovery::spawn 内部是 tokio::spawn,
+                // 必须在 tokio 运行时上下文里 — tauri::async_runtime::spawn
                 // 的闭包即运行在 Tauri 托管的 tokio 运行时内 (setup 主线程不在)。
-                let discovery = jr_engine::Discovery::spawn(Arc::clone(&adb));
                 let spawner: Arc<dyn jr_engine::ChannelSpawner> = Arc::new(jr_engine::RealSpawner);
-                let handle =
-                    jr_engine::DeviceActor::spawn(spawner, Arc::clone(&adb), discovery, Some(path));
+                let fleet = jr_engine::Fleet::new(
+                    spawner,
+                    Arc::clone(&adb),
+                    state_dir,
+                    jr_engine::WatchdogPolicy::default(),
+                );
+                let state = jr_server::AppState::new(fleet, adb, registry, face);
                 tracing::info!(port, "jr-server 已随桌面壳启动");
-                match jr_server::serve(handle, port).await {
+                match jr_server::serve(state, port).await {
                     Ok(()) => tracing::info!(port, "jr-server 已退出"),
                     Err(err) => tracing::error!(
                         error = %err,

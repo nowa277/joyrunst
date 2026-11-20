@@ -2,6 +2,8 @@
 
 use super::*;
 
+static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// 样例 uiautomator dump — text 节点 / desc 节点 / 双「确定」/ 无 bounds 节点俱全。
 /// 期望解析结果:
 ///   node0 ("", "", (540, 1200)) — 根节点, 空文案;
@@ -178,6 +180,8 @@ esac
 
     #[tokio::test]
     async fn spawn_taps_lowest_confirm_and_records_log_tail() {
+        // ETXTBSY 防护: 假脚本创建与 spawn 全进程串行
+        let _guard = TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().expect("创建临时目录");
         let (adb_script, tap_log) = write_fake_adb(dir.path(), true);
 
@@ -213,6 +217,8 @@ esac
 
     #[tokio::test]
     async fn spawn_skips_round_when_dump_fails() {
+        // ETXTBSY 防护: 假脚本创建与 spawn 全进程串行
+        let _guard = TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().expect("创建临时目录");
         let (adb_script, _tap_log) = write_fake_adb(dir.path(), false);
 

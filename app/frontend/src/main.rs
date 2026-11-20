@@ -241,6 +241,22 @@ async fn get_fleet() -> Result<FleetData, String> {
 }
 
 /// POST → JSON。顶层含 `error` 键即失败 (M1 post_json 语义)。
+/// 手写 base64 (wasm 侧无第三方依赖; 人脸上传需要)。
+fn b64(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = chunk.get(1).copied().unwrap_or(0);
+        let b2 = chunk.get(2).copied().unwrap_or(0);
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(b2 & 0x3f) as usize] as char } else { '=' });
+    }
+    out
+}
+
 async fn post_value(path: &str, body: String) -> Result<Value, String> {
     let resp = Request::post(&format!("{API}{path}"))
         .header("Content-Type", "application/json")
@@ -679,6 +695,47 @@ fn SessionCard(
         }
     };
 
+    // 人脸: 读图片 → base64 → /face (本会话; 模块读设备侧 face_use.jpg)。
+    let on_face = {
+        let key = session_key.clone();
+        move |ev: leptos::ev::Event| {
+            let Some(input) = ev
+                .target()
+                .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+            else {
+                return;
+            };
+            let Some(file) = input.files().and_then(|files| files.item(0)) else {
+                return;
+            };
+            input.set_value("");
+            let file_name = file.name();
+            let key = key.clone();
+            busy.set(true);
+            card_error.set(None);
+            spawn_local(async move {
+                let outcome: Result<(), String> = async {
+                    let buffer = JsFuture::from(file.array_buffer())
+                        .await
+                        .map_err(|e| format!("读取图片失败: {e:?}"))?;
+                    let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
+                    let body = json!({"filename": file_name, "data_b64": b64(&bytes)}).to_string();
+                    post_value(&format!("/api/fleet/{key}/face"), body).await?;
+                    Ok(())
+                }
+                .await;
+                busy.set(false);
+                match outcome {
+                    Ok(()) => {
+                        card_error.set(None);
+                        refresh_fleet(fleet, fleet_error);
+                    }
+                    Err(e) => card_error.set(Some(e)),
+                }
+            });
+        }
+    };
+
     view! {
         <article class="card">
             <div class="card-head">
@@ -737,6 +794,11 @@ fn SessionCard(
             <label class="file">
                 "导入 GPX (本会话)"
                 <input type="file" accept=".gpx" on:change=on_file />
+            </label>
+
+            <label class="file">
+                "上传人脸图 (本会话)"
+                <input type="file" accept="image/png,image/jpeg" on:change=on_face />
             </label>
 
             <div class="subcard">

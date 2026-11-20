@@ -35,6 +35,11 @@ impl ApiError {
         Self::new(StatusCode::BAD_REQUEST, message)
     }
 
+    /// 409 冲突 — 预置会掐断正在播放的注入 (main.py:195-202)。
+    pub(crate) fn conflict(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, message)
+    }
+
     fn new(status: StatusCode, message: impl Into<String>) -> Self {
         Self {
             status,
@@ -102,15 +107,34 @@ fn content_type_ok(headers: &HeaderMap) -> bool {
         .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
 }
 
-/// body 1 B..2.5 MB (web.py:85-87); 缺失/非法 Content-Length 按 0 处理。
-fn body_length_ok(headers: &HeaderMap) -> Result<(), &'static str> {
+/// 人脸上传上限 — WebUI main.py:357-359 的 30MB (base64 膨胀后的 HTTP body;
+/// 解码后 raw 图仍有 main.py:119 的 1KB~20MB 校验)。RS 兼容端点保持 2.5MB。
+pub(crate) const MAX_FACE_BODY_BYTES: usize = 30_000_000;
+
+/// 人脸端点判定 — `/api/fleet/<key>/face`。
+fn is_face_path(path: &str) -> bool {
+    path.starts_with("/api/fleet/") && path.ends_with("/face")
+}
+
+/// body 长度检查: RS 端点 1B..2.5MB (web.py:85-87); 人脸端点 1B..30MB。
+/// 缺失/非法 Content-Length 按 0 处理。
+fn body_length_ok(path: &str, headers: &HeaderMap) -> Result<(), &'static str> {
     let length = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(0);
-    if length == 0 || length > MAX_BODY_BYTES {
-        Err("Request must be between 1 byte and 2.5 MB")
+    let max = if is_face_path(path) {
+        MAX_FACE_BODY_BYTES
+    } else {
+        MAX_BODY_BYTES
+    };
+    if length == 0 || length > max {
+        if is_face_path(path) {
+            Err("Request must be between 1 byte and 30 MB")
+        } else {
+            Err("Request must be between 1 byte and 2.5 MB")
+        }
     } else {
         Ok(())
     }
@@ -130,7 +154,7 @@ pub(crate) async fn security_layer(request: Request, next: Next) -> Response {
                 "Content-Type must be application/json",
             ))
         } else {
-            body_length_ok(request.headers())
+            body_length_ok(request.uri().path(), request.headers())
                 .err()
                 .map(|message| error_response(StatusCode::BAD_REQUEST, message))
         }

@@ -8,6 +8,8 @@ use jr_adb::Adb;
 use jr_core::Point;
 use jr_engine::{AndroidOptions, ChannelMode, Target, connect};
 
+static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// 假 adb: 每次收到的 argv 追加进记录文件 (路径烘进脚本, 无 env 依赖);
 /// 按参数回显状态探测所需输出, help 形态由 `help_mode` 决定。
 struct FakeAdb {
@@ -74,6 +76,8 @@ fn point() -> Point {
 
 #[tokio::test]
 async fn settings_channel_argv_matches_rs() {
+    // ETXTBSY 防护: 假脚本创建与 spawn 全进程串行
+    let _guard = TEST_LOCK.lock().await;
     let fake = FakeAdb::new("settings");
     let mut channel = connect(
         fake.adb(),
@@ -122,6 +126,8 @@ async fn settings_channel_argv_matches_rs() {
 
 #[tokio::test]
 async fn testprovider_channel_argv_matches_rs() {
+    // ETXTBSY 防护: 假脚本创建与 spawn 全进程串行
+    let _guard = TEST_LOCK.lock().await;
     let fake = FakeAdb::new("testprovider");
     let mut channel = connect(
         fake.adb(),
