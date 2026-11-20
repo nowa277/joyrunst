@@ -8,6 +8,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use jr_adb::Adb;
@@ -70,6 +71,9 @@ pub struct SavedSession {
     /// 上次退出时守卫是否在跑 (恢复成功后由 server 重新拉起)。
     #[serde(default)]
     pub guard: bool,
+    /// 上次落盘时会话是否在播放 (periodic 快照; 恢复时据此续跑或清理注入)。
+    #[serde(default)]
+    pub playing: bool,
 }
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -96,6 +100,8 @@ pub struct Fleet {
     inner: Mutex<FleetInner>,
     /// 启动时读入的恢复候选 (取走后清空)。
     recovery: Mutex<Vec<SavedSession>>,
+    /// 上次成功落盘内容 — 周期快照去重 (无变化不写盘)。
+    persisted: Mutex<Option<String>>,
 }
 
 #[derive(Default)]
@@ -118,7 +124,7 @@ impl Fleet {
     ) -> Arc<Self> {
         let discovery = Discovery::spawn(Arc::clone(&adb));
         let recovery = Mutex::new(load_recovery(state_dir.as_deref()));
-        Arc::new(Self {
+        let fleet = Arc::new(Self {
             adb,
             spawner,
             discovery,
@@ -126,7 +132,22 @@ impl Fleet {
             watchdog,
             inner: Mutex::new(FleetInner::default()),
             recovery,
-        })
+            persisted: Mutex::new(None),
+        });
+        // 播放状态不在 connect/disconnect 时也需进台账 (崩溃恢复续跑依据):
+        // 每 2s 快照一次 (内容不变不写盘), 用 Weak 避免自引用。
+        if fleet.state_dir.is_some() {
+            let weak = Arc::downgrade(&fleet);
+            tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(Duration::from_secs(2));
+                loop {
+                    ticker.tick().await;
+                    let Some(fleet) = weak.upgrade() else { break };
+                    fleet.write_persist();
+                }
+            });
+        }
+        fleet
     }
 
     /// 取走启动恢复候选 (server 启动任务调用; 取走即清空, 二次调用返回空)。
@@ -164,6 +185,7 @@ impl Fleet {
                 key: entry.key.clone(),
                 target: entry.target.clone(),
                 guard: entry.guard,
+                playing: entry.handle.status().state == crate::State::Playing,
             })
             .collect()
     }
@@ -180,15 +202,24 @@ impl Fleet {
             tracing::warn!("fleet 台账序列化失败");
             return;
         };
+        {
+            let persisted = self.persisted.lock().expect("fleet persist lock poisoned");
+            if persisted.as_deref() == Some(text.as_str()) {
+                return;
+            }
+        }
         if let Err(error) = std::fs::create_dir_all(dir) {
             tracing::warn!(error = %error, "fleet 台账目录创建失败");
             return;
         }
         let path = dir.join("fleet.json");
         let tmp = dir.join("fleet.json.tmp");
-        if let Err(error) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path)) {
+        if let Err(error) = std::fs::write(&tmp, &text).and_then(|()| std::fs::rename(&tmp, &path))
+        {
             tracing::warn!(error = %error, "fleet 台账写入失败");
+            return;
         }
+        *self.persisted.lock().expect("fleet persist lock poisoned") = Some(text);
     }
 
     /// 设备发现 (只读扫描, 不影响会话)。

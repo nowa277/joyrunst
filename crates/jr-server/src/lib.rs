@@ -129,6 +129,25 @@ fn spawn_recovery(
             );
             match fleet.connect(target, AndroidOptions::default()).await {
                 Ok((connected_key, handle)) => {
+                    // 恢复播放意图: 上次快照 playing → 续跑; 否则 connect 在
+                    // settings 通道已 arm (jrgps_feed=1), 立即 clear 残留注入,
+                    // 避免"会话 ready 但手机冻结在旧坐标"。
+                    if candidate.playing {
+                        match handle.call(|reply| Command::Start { reply }).await {
+                            Ok(()) => tracing::info!(key = %connected_key, "恢复播放"),
+                            Err(error) => tracing::warn!(
+                                key = %connected_key,
+                                error = %error,
+                                "恢复播放失败 (会话保持 ready)"
+                            ),
+                        }
+                    } else if let Err(error) = handle.call(|reply| Command::Stop { reply }).await {
+                        tracing::warn!(
+                            key = %connected_key,
+                            error = %error,
+                            "恢复后清理注入失败"
+                        );
+                    }
                     if candidate.guard {
                         let serial = handle
                             .status()
@@ -200,6 +219,10 @@ pub fn router(state: AppState) -> Router {
             get(pipeline::get_fleet_device_log),
         )
         .route("/api/fleet/{key}/start", post(fleet::post_fleet_start))
+        .route(
+            "/api/fleet/{key}/settings",
+            post(fleet::post_fleet_settings),
+        )
         .route("/api/fleet/{key}/pause", post(fleet::post_fleet_pause))
         .route("/api/fleet/{key}/stop", post(fleet::post_fleet_stop))
         .route(

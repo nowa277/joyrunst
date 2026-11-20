@@ -286,17 +286,23 @@ pct 3.0 / lateral 1.5 / period 10.0 / loop true / seed 14。
   pause → stop → sleep 1s → 复查 (仍在 playing 则跳过 disconnect 防误伤) → disconnect。
 - `GET /api/fleet/{key}/device-log?lines=40` → `{log, channel}`; `lines` 夹取 1..=10000,
   读设备端 `jrpatch.log` tail; adb 失败 → 400 `{error}`。
-- `POST /api/fleet/wifi-enable {serial}` → `{ok, address}`; `tcpip 5555` → 读 wlan0 首个
-  inet IPv4 → `adb connect ip:5555` → registry 条目 `wifi` 回写; 任一步失败 →
-  400 `{error, detail}` (serial 必须已登记)。
+- `POST /api/fleet/wifi-enable {serial}` → `{ok, address}`; `tcpip 5555` → 等 adbd 恢复
+  (`wait-for-device`) → 重试读 wlan0 首个 inet IPv4 (~10s 窗口) → `adb connect ip:5555` →
+  registry 条目 `wifi` 回写; 任一步失败 → 400 `{error, detail}` (serial 必须已登记)。
+- `POST /api/fleet/{key}/settings` → 该会话应用 7 字段整包 (RS `/api/settings` 语义),
+  成功返回该会话 status DTO; playing 时 400 `Pause before changing parameters`。
+- 人脸直传成功后 registry `face` 指向落盘源图; 步频写入成功后 registry `cadence` 同步
+  (WebUI main.py:134/165 语义)。
 - `POST /api/search {query}` → `{results:[{name,lat,lng}]}` — RS web.py:94-105 等价:
   query 去空白后 1..=200 字符否则 400 `请输入有效地点`; 上游 Nominatim
   (`q/format=jsonv2/limit=5/addressdetails=1`, 固定 UA `RouteStudio/2.0 ...`, 10s 超时),
   name 截 300 字符, 上游 `lon` → 响应 `lng`。偏差: 非字符串 query 按无效拒绝
   (RS 的 `str()` 会宽松转换数字等)。
-- 启动恢复: `<state_dir>/fleet.json` (`{sessions:[{key,target:{kind,value},guard}]}`) 在
-  `AppState::new` 时由后台任务逐条 `connect`; 上次守卫在跑则重拉 1.5s 守卫 (best-effort,
-  失败仅 warn)。guard-start/guard-stop 与两处 disconnect 会维护该台账。
+- 启动恢复: `<state_dir>/fleet.json` (`{sessions:[{key,target,guard,playing}]}`) 在
+  `AppState::new` 时由后台任务逐条 `connect`; 上次 `playing=true` → 自动续跑, 否则立即
+  Stop 清掉 connect 时 arm 的残留注入; 上次守卫在跑则重拉 1.5s 守卫 (best-effort,
+  失败仅 warn)。Fleet 每 2s 做一次去重快照, 保证播放状态能进台账。
+  guard-start/guard-stop 与两处 disconnect 会维护该台账。
 - 前端地图编辑器草稿: localStorage `runst-draft-v1:<key>` (`{points,name}`), 载入时校验
   ≤10000 点 / 坐标范围; 地点搜索只平移地图或 `position` 切定位, 不改路线 (RS 同款)。
 

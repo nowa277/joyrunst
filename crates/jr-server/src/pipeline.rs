@@ -17,6 +17,7 @@ use axum::{
     extract::{Path as UrlPath, Query, State},
     response::{IntoResponse, Response},
 };
+use jr_adb::Adb;
 use jr_core::Settings;
 use jr_engine::{Command, Handle, State as EngineState, Status};
 use jr_guard::MODULE_LOG;
@@ -444,21 +445,18 @@ pub(crate) async fn post_fleet_wifi_enable(
         Err(error) => return step_error("tcpip 5555", error.to_string()),
     }
 
-    // ② adb shell ip -f inet addr show wlan0 → 首个 inet IPv4
-    let ip = match state
+    // ①½ tcpip 会重启设备 adbd (USB 短暂掉线): 等设备恢复后再读 wlan0,
+    // 否则必然命中 adbd 重启窗口的 `error: closed` (真机验收发现)。
+    let _ = state
         .adb
-        .shell_checked(
-            serial,
-            &["ip", "-f", "inet", "addr", "show", "wlan0"],
-            STEP_TIMEOUT,
-        )
-        .await
-    {
-        Ok(text) => parse_wlan_ip(&text),
+        .run(&["-s", serial, "wait-for-device"], STEP_TIMEOUT)
+        .await;
+
+    // ② adb shell ip -f inet addr show wlan0 → 首个 inet IPv4 (重试 ~10s)
+    let ip = match read_wlan_ip_retry(&state.adb, serial).await {
+        Ok(Some(ip)) => ip,
+        Ok(None) => return step_error("读取 wlan0 IP", "输出中没有 inet 地址"),
         Err(error) => return step_error("读取 wlan0 IP", error.to_string()),
-    };
-    let Some(ip) = ip else {
-        return step_error("读取 wlan0 IP", "输出中没有 inet 地址");
     };
 
     // ③ adb connect <ip>:5555
@@ -545,6 +543,35 @@ fn refresh_guards(state: &AppState) {
         .lock()
         .expect("guards lock poisoned")
         .retain(|_, guard| guard.report().running);
+}
+
+/// tcpip 重启 adbd 后读 wlan0 — 最多重试 20 次 × 500ms (约 10s)。
+/// 返回 `Ok(None)` = 设备已恢复但 wlan0 没有 inet 地址; `Err` = 始终读不到。
+async fn read_wlan_ip_retry(adb: &Adb, serial: &str) -> Result<Option<String>, jr_adb::Error> {
+    let mut last_error = None;
+    for _ in 0..20 {
+        match adb
+            .shell_checked(
+                serial,
+                &["ip", "-f", "inet", "addr", "show", "wlan0"],
+                STEP_TIMEOUT,
+            )
+            .await
+        {
+            Ok(text) => {
+                if let Some(ip) = parse_wlan_ip(&text) {
+                    return Ok(Some(ip));
+                }
+                last_error = None;
+            }
+            Err(error) => last_error = Some(error),
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    match last_error {
+        Some(error) => Err(error),
+        None => Ok(None),
+    }
 }
 
 /// 从 `ip -f inet addr show wlan0` 输出提取首个 inet IPv4 (去掉 /prefix)。

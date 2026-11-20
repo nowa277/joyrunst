@@ -18,7 +18,7 @@ use axum::{
 };
 use base64::Engine as _;
 use jr_adb::Adb;
-use jr_core::parse_gpx;
+use jr_core::{Settings, parse_gpx};
 use jr_engine::{AndroidOptions, Command, Fleet, Handle};
 use jr_guard::{GuardHandle, GuardReport};
 use jr_preset::{PresetParams, push_face};
@@ -336,7 +336,18 @@ pub(crate) async fn post_fleet_face(
     }
     let serial = handle.status().udid.unwrap_or(key);
     match push_face(&state.adb, &serial, &face_path).await {
-        Ok(detail) => json_ok(&json!({ "ok": true, "detail": detail })),
+        Ok(detail) => {
+            // WebUI main.py:134: 推送成功后登记表 face 指向落盘源图。
+            let face_text = face_path.display().to_string();
+            let alias = update_registry_entry(&state, &serial, |entry| {
+                entry.face.clone_from(&face_text);
+            });
+            let mut body = json!({ "ok": true, "detail": detail, "face": face_text });
+            if let Some(alias) = alias {
+                body["alias"] = Value::String(alias);
+            }
+            json_ok(&body)
+        }
         Err(error) => ApiError::bad_request(error.to_string()).into_response(),
     }
 }
@@ -383,11 +394,45 @@ pub(crate) async fn post_fleet_step_cadence(
     {
         return ApiError::bad_request(error.to_string()).into_response();
     }
+    // WebUI main.py:165: 写入成功后同步登记表 cadence。
+    let alias = update_registry_entry(&state, &serial, |entry| {
+        entry.cadence = u32::try_from(cadence).unwrap_or(entry.cadence);
+    });
+    let mut detail = format!("jrstep_cadence={cadence}, jrstep_on=1 已写入 ({serial})");
+    if let Some(alias) = &alias {
+        detail.push_str(&format!(", devices.json[{alias}].cadence 已同步"));
+    }
     json_ok(&json!({
         "ok": true,
-        "detail": format!("jrstep_cadence={cadence}, jrstep_on=1 已写入 ({serial})"),
+        "detail": detail,
         "cadence": cadence,
     }))
+}
+
+/// `POST /api/fleet/{key}/settings` — 指定会话应用 7 字段整包 (RS `/api/settings`
+/// 语义), 成功返回该会话 status DTO (与其它 per-key 动作一致)。
+pub(crate) async fn post_fleet_settings(
+    State(state): State<Arc<AppState>>,
+    UrlPath(key): UrlPath<String>,
+    body: Bytes,
+) -> Response {
+    let data = match parse_object(&body) {
+        Ok(data) => data,
+        Err(error) => return error.into_response(),
+    };
+    let settings = match Settings::parse(&Value::Object(data)) {
+        Ok(settings) => settings,
+        Err(error) => return ApiError::bad_request(error.to_string()).into_response(),
+    };
+    let Some(handle) = state.fleet.get(&key) else {
+        return session_not_found(&key);
+    };
+    finish(
+        &handle,
+        handle
+            .call(|reply| Command::Settings { settings, reply })
+            .await,
+    )
 }
 
 /// `POST /api/fleet/{key}/guard-start` — 启动人脸验证弹窗守卫。
@@ -551,6 +596,27 @@ pub(crate) fn find_entry<'a>(doc: &'a RegistryDoc, serial: &str) -> Option<&'a D
         .iter()
         .map(|(_, entry)| entry)
         .find(|entry| matches_serial(entry, serial))
+}
+
+/// 更新 matched 登记条目并保存 — WebUI main.py:134/165 的 registry 同步语义。
+/// 返回 alias; 未登记或保存失败返回 `None` (best-effort, 调用方不因此失败)。
+pub(crate) fn update_registry_entry(
+    state: &AppState,
+    serial: &str,
+    update: impl FnOnce(&mut DeviceEntry),
+) -> Option<String> {
+    let mut doc = load_doc_or_default(&state.registry);
+    let (alias, entry) = doc
+        .entries
+        .iter_mut()
+        .find(|(_, entry)| matches_serial(entry, serial))?;
+    update(entry);
+    let alias = alias.clone();
+    if let Err(error) = state.registry.save(&doc) {
+        tracing::warn!(alias = %alias, error = %error, "registry 同步失败");
+        return None;
+    }
+    Some(alias)
 }
 
 /// serial 与条目匹配: USB serial 相等, 或输入是 `wifi主机:port` 且主机与登记一致。

@@ -235,3 +235,26 @@ async fn fleet_persistence_and_recovery_candidates() {
     assert_eq!(recovered, "dev-b");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn saved_sessions_track_playing_state() {
+    let (fleet, _probe) = fleet_with_dir("playing-state", 0);
+    let (_k, h) = fleet
+        .connect(Target::Udid("dev-a".into()), AndroidOptions::default())
+        .await
+        .expect("connect");
+    route_and_settings(&h).await;
+    assert!(
+        !fleet.saved_sessions()[0].playing,
+        "ready 态不应标记 playing"
+    );
+    h.call(|r| Command::Start { reply: r })
+        .await
+        .expect("start");
+    assert!(
+        fleet.saved_sessions()[0].playing,
+        "playing 态需进入台账 (崩溃恢复续跑依据)"
+    );
+    h.call(|r| Command::Stop { reply: r }).await.expect("stop");
+    assert!(!fleet.saved_sessions()[0].playing, "stop 后清除 playing");
+}

@@ -366,3 +366,31 @@ async fn pair_rejects_bad_code() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.to_string().contains("six digits"), "body: {body}");
 }
+
+#[tokio::test]
+async fn fleet_settings_apply_and_lock_while_playing() {
+    let app = app();
+    connect(&app, "dev-s").await;
+
+    // 未知会话: 400 (M3 真机验收发现的缺口 — per-key settings 此前 404)
+    let body = r#"{"speed_kmh":10.5,"interval":1.0,"speed_variation_pct":0.0,"lateral_variation_m":0.0,"variation_period":10.0,"loop":true,"random_seed":7}"#;
+    let (status, value) = post_json(&app, "/api/fleet/nope/settings", body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "unknown: {value}");
+    assert_eq!(value["error"], "no such session: nope");
+
+    // ready 态: 整包 7 字段生效并返回该会话 status
+    let (status, value) = post_json(&app, "/api/fleet/dev-s/settings", body).await;
+    assert_eq!(status, StatusCode::OK, "settings: {value}");
+    assert_eq!(value["state"], "ready");
+    assert_eq!(value["settings"]["speed_kmh"], 10.5);
+    assert_eq!(value["settings"]["random_seed"], 7);
+
+    // playing 时锁定 (RS 文案)
+    let (status, value) = post_json(&app, "/api/fleet/dev-s/route", VALID_ROUTE).await;
+    assert_eq!(status, StatusCode::OK, "route: {value}");
+    let (status, value) = post_json(&app, "/api/fleet/dev-s/start", "{}").await;
+    assert_eq!(status, StatusCode::OK, "start: {value}");
+    let (status, value) = post_json(&app, "/api/fleet/dev-s/settings", body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "playing lock: {value}");
+    assert_eq!(value["error"], "Pause before changing parameters");
+}
