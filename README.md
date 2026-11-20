@@ -2,7 +2,7 @@
 
 把 [paceghost](../paceghost) 校园跑自动化工具链 (Route Studio + WebUI + 脚本) 用 Rust 重写。
 
-## 当前阶段: M1 规划与实现 (方向已定, 2026-11-19)
+## 当前阶段: M3 实现完成 (待真机验收, 2026-11-20)
 
 大方向已拍板, 权威记录见 `docs/background/decisions-open.md` 附录 B:
 
@@ -14,7 +14,10 @@
 
 - ✅ 背景同步 `docs/background/` (架构/协议/坑清单/决策)
 - ✅ 原代码快照 `reference/` (只读, 不参与构建, .gitignore 排除)
-- 📐 每期开工前 plan mode 出实现计划 → 用户过审 → 动手 (M1 计划中)
+- ✅ **M1** Rust 内核单设备链路 + 最小 GUI (真机 DoD 通过)
+- ✅ **M2** 多设备 Fleet/预置/守卫/看门狗 + 接入状态机 + WiFi 无线调试 (双机 DoD 通过)
+- 🚧 **M3** 全功能 GUI + 脚本退役 — 实现与无设备门禁全绿 (`docs/M3-ACCEPTANCE.md`),
+  真机验收待用户时间窗
 
 ## 目录约定
 

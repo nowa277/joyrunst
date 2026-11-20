@@ -108,9 +108,12 @@ USB 插入 (adb devices 出现新 serial)
 
 ## M3 — 全功能 GUI + 脚本退役
 
-> **状态 (2026-11-20)**: 进行中 — 引擎台账持久化/恢复候选已落地 (fleet.json, 测试 6);
-> Leaflet 资产就位; 前端地图编辑器+一键流水线、server run/stop-pipeline/wifi-enable/
-> device-log/启动恢复 由并行代理实现中。脚本退役映射见 `docs/SCRIPTS-RETIRED.md`。
+> **状态 (2026-11-20)**: 实现完成 — 引擎台账持久化/恢复 (fleet.json) + server
+> 一键流水线/停止/设备日志/wifi 开通/启动恢复/地点搜索 + GUI 地图编辑器 (Leaflet 桥,
+> 草稿自动保存/导出 8 位小数/地点搜索) + 一键开跑/停止 (confirm 语义) + 步频计算器/
+> 登记表编辑/设备日志。无设备门禁全绿 (server 32 测试, 前端 trunk build)。脚本退役映射
+> 见 `docs/SCRIPTS-RETIRED.md`; 真机验收步骤与覆盖矩阵见 `docs/M3-ACCEPTANCE.md`
+> (待用户时间窗执行)。
 
 **目标**: GUI 覆盖 RS 页 (地图编辑/参数表单/导入导出) + 控制台 (总览/流水线/事件流/
 registry 编辑/设备日志/人脸/步频) 全部能力; WebUI API 等价; scripts 退役。
