@@ -1,9 +1,16 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>runst</title>
+    <!-- 主题初始化: 在首帧前恢复 localStorage, 避免明暗闪烁。 -->
+    <script>
+      try {
+        const saved = localStorage.getItem("runst-theme");
+        document.documentElement.dataset.theme = saved === "light" ? "light" : "dark";
+      } catch (_) {}
+    </script>
     <!-- Trunk rust 资产: 编译本目录 Cargo 项目为 wasm 并注入引导脚本。
          data-leptos 为 M1 任务约定保留的标记 (trunk 0.22.2 的 rust 资产
          只识别 data-bin/data-wasm-opt 等已知属性, 未知 data-* 会被忽略)。 -->
@@ -15,9 +22,12 @@
     <link data-trunk rel="copy-dir" href="leaflet/images" data-target-path="leaflet/images" />
     <!-- 独立 vanilla JS 地图桥, 暴露 window.RunstMap。 -->
     <link data-trunk rel="copy-file" href="map.js" />
-    <!-- 应用图标 (品牌区/窗口 favicon 共用) -->
+    <!-- 应用图标 (窗口 favicon 共用) -->
     <link data-trunk rel="copy-file" href="icon-128.png" />
     <link rel="icon" type="image/png" href="/icon-128.png" />
+    <!-- 品牌艺术字 (明/暗两套, 顶栏按 data-theme 切换) -->
+    <link data-trunk rel="copy-file" href="brand-dark.png" />
+    <link data-trunk rel="copy-file" href="brand-light.png" />
     <link rel="stylesheet" href="/leaflet/leaflet.css" />
     <!-- M4 Linear 深色主题 (docs/design/DESIGN.md)。 -->
     <link data-trunk rel="copy-file" href="styles.css" />

@@ -3,14 +3,20 @@
 > 状态: ✅ Wave 1 完成 (2026-11-20)。设计基准: `docs/design/DESIGN.md` §8 Ember。
 > 本轮范围: 图标/UI 重构 + 地图常驻（cron/额度/历史/账号留到下一轮）。
 
-## 0. 应用图标
+## 0. 应用图标与品牌艺术字
 
 - 用户选定图标（橙色齿轮 + 米白疾跑弧线 + 暖黑底）已生成 Tauri 全套：
   `app/src-tauri/icons/{32x32,64x64,128x128,128x128@2x,icon.png,icon.ico,icon.icns}`;
   `tauri.conf.json` bundle.icon 已列全。
 - 32/64px 仍可辨认（橙色齿轮 + 米白弧线）；速度细线在 32px 自然弱化。
-- 前端品牌区使用 `app/frontend/icon-128.png`（22px 圆角）与 favicon。
-- UI 切换为图标同源 Ember 配色（DESIGN §8）：暖黑、橙红 CTA/路线、米白文字、
+- 品牌艺术字明/暗两套（用户提供）：`brand-dark.png`（白字+橙弧）、
+  `brand-light.png`（深灰字+橙弧），按内容裁剪 314×84 / 288×84，顶栏 29px 高
+  （约 108/99px 宽，固定槽位避免切换时副标位移）；FLEET 小字与底边对齐。
+- 明/暗双主题：`<html data-theme="dark|light">`，顶栏「☀ 浅色 / ☾ 深色」切换，
+  localStorage `runst-theme` 持久化；首帧内联脚本恢复避免闪烁。
+- 暗色 = Ember（DESIGN §8）；亮色 = 暖白（canvas #fbf8f4 / ink #1c1c1e /
+  accent #e55306），地图亮色 OSM 原色，深色滤镜仅暗色生效。
+- UI 切换为图标同源 Ember 配色：暖黑、橙红 CTA/路线、米白文字、
   卡片顶部高光、主按钮渐变+轻光；布局/发丝线保持 Linear 结构。
 
 ## 1. 范围与判据
@@ -42,6 +48,8 @@ cd tests/gui && npm install && npm test    # 需 app:8820 + trunk serve:1420 + �
 - [x] 1100×760 与 1280×900 首屏：地图可见、左 rail 与详情不溢出、主按钮一级可达
 - [x] 无会话空状态：地图 + 未绑定草稿提示；保存按钮 disabled
 - [x] 深色主题：卡片/表格/输入/日志/Leaflet 控件无浅色白条
+- [x] 明亮主题：暖白底/深灰字/橙色强调；艺术字切换、地图原色、无暗色残留
+- [x] 品牌艺术字：顶栏左上 29px、比例不变形、明暗切换不引起布局跳动
 - [x] 断网/瓦片失败：回退提示/离线提示，页面不崩、已加载路线仍可见
 - [x] Tauri 窗口截图（重建 `target/debug/app`）：地图/主题正常，无白屏/无资源 404
 
@@ -51,8 +59,9 @@ cd tests/gui && npm install && npm test    # 需 app:8820 + trunk serve:1420 + �
 
 ## 4. 功能回归 (tests/gui)
 
-运行结果: **15 PASS / 0 FAIL / 1 SKIP**（`/tmp/m4gui-test-ember/results.json`）；
-Ember 主题 + 图标落地后**整套复跑同样 15 PASS / 0 FAIL / 1 SKIP**。
+运行结果: **16 PASS / 0 FAIL / 1 SKIP**（`/tmp/m4gui-test-final/results.json`）；
+Ember 主题 + 图标落地后整套复跑 15 PASS/0 FAIL/1 SKIP，加入明暗主题用例后
+最终 **16 PASS / 0 FAIL / 1 SKIP**。
 SKIP = 会话切换（当前只有一台华为；播放点清理已在停止用例验证）。
 
 | # | 用例 | 结果 | 备注 |
@@ -73,6 +82,7 @@ SKIP = 会话切换（当前只有一台华为；播放点清理已在停止用�
 | 14 | 无会话未绑定编辑/导入 | ✅ | 加点/导入 8 点；保存 disabled；提示正确 |
 | 15 | 会话切换路线/播放点 | SKIP | 仅 1 台会话 |
 | 16 | 离线/瓦片回退 | ✅ | offline-note；路线保留；0 pageerror |
+| 17 | 明暗主题/品牌艺术字 | ✅ | dark 默认；切 light 后艺术字/地图滤镜/持久化正确；无溢出 |
 
 ## 5. 真机记录
 

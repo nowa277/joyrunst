@@ -25,6 +25,7 @@ const SUITES = [
   require("./suites/13-errors"),
   require("./suites/09-stop"),
   require("./suites/16-offline"),
+  require("./suites/17-theme"),
 ];
 
 function pad(value) {

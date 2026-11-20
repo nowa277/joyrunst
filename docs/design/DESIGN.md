@@ -168,8 +168,26 @@
 - 允许主按钮用上述渐变与轻微暖光；其余组件仍禁止渐变/大阴影。
 - 地图：路线 `#ff6a1a`，播放点 `#e5484d`；OSM 深色滤镜加暖色调
   （`invert(1) hue-rotate(180deg) brightness(.9) contrast(.9) sepia(.18) saturate(1.15)`）。
-- 顶栏品牌区显示 22px 圆角应用图标 + `runst` 字标。
+- 顶栏品牌区使用品牌艺术字（见 8.1）；应用图标保留为窗口/桌面图标与 favicon。
 - 顶部/空状态可加极淡暖色径向光晕（≤8% 透明度），不做大面积氛围渐变。
+
+### 8.1 明暗双主题 + 品牌艺术字
+
+- `<html data-theme="dark|light">`, 默认 dark; localStorage `runst-theme` 持久化;
+  首帧内联脚本恢复, 避免闪烁。顶栏 `theme-toggle` 切换。
+- 品牌艺术字: `brand-dark.png`（白字+橙弧）/ `brand-light.png`（深灰字+橙弧）,
+  内容裁剪后 314×84 / 288×84, 顶栏显示高度 29px（宽约 108/99px）; FLEET 小字
+  (`--ink-subtle`, 11px, 0.12em) 与艺术字底边对齐。图标保留为窗口/桌面图标。
+- Light token（`:root[data-theme="light"]`）:
+  canvas `#fbf8f4`; surface-1 `#ffffff`; surface-2 `#f6f1ea`; surface-3 `#efe7dd`;
+  surface-4 `#e8ded2`; hairline `#e6dcd1`; hairline-strong `#cfbfae`;
+  ink `#1c1c1e`; ink-muted `#4a423b`; ink-subtle `#7a6f65`; ink-tertiary `#a09488`;
+  accent `#e55306`; accent-hover `#f26a1f`; accent-pressed `#c84605`;
+  success `#2e7d32`; warning `#b26a00`; danger `#c62828`;
+  card-shadow `0 1px 2px rgb(45 30 15 / 6%), 0 8px 24px rgb(45 30 15 / 4%)`.
+- 亮色下地图使用 OSM 原色（不套反色滤镜），路线/点仍橙色；Leaflet 控件/attribution
+  用变量适配；深色滤镜仅在 `[data-theme="dark"]` 生效。
+- 主按钮在两种主题下都使用橙金渐变 + `--on-accent` 深色文字（对比度优先）。
 
 ## 9. 验收 (M4 主观 + 客观)
 

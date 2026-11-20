@@ -812,12 +812,38 @@ fn main() {
 
 // ---------- 顶层视图 ----------
 
+/// 读取持久化主题; 缺省 dark (品牌默认)。
+fn read_theme() -> String {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item("runst-theme").ok().flatten())
+        .filter(|value| value == "light")
+        .unwrap_or_else(|| "dark".to_owned())
+}
+
 #[component]
 fn App() -> impl IntoView {
     provide_meta_context();
 
     let fleet = RwSignal::new(None::<FleetData>);
     let fleet_error = RwSignal::new(None::<String>);
+
+    // 明/暗主题 (品牌艺术字两套配色), 持久化到 localStorage; 同时写到 <html data-theme>。
+    let theme = RwSignal::new(read_theme());
+    Effect::new(move |_| {
+        let value = theme.get();
+        if let Some(root) = web_sys::window()
+            .and_then(|window| window.document())
+            .and_then(|document| document.document_element())
+        {
+            let _ = root.set_attribute("data-theme", &value);
+        }
+        if let Some(storage) =
+            web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+        {
+            let _ = storage.set_item("runst-theme", &value);
+        }
+    });
 
     // 首拉 + 每 2s 轮询; 失败只记录横幅错误, 不清空旧数据。
     refresh_fleet(fleet, fleet_error);
@@ -892,9 +918,17 @@ fn App() -> impl IntoView {
             <Title text="runst — fleet 控制台" />
 
             <header class="topbar">
-                <div class="brand">
-                    <img class="brand-icon" src="/icon-128.png" alt="" />
-                    <span class="brand-mark">"runst"</span>
+                <div class="brand" data-testid="brand">
+                    <img
+                        class="brand-wordmark brand-wordmark-dark"
+                        src="/brand-dark.png"
+                        alt="runst"
+                    />
+                    <img
+                        class="brand-wordmark brand-wordmark-light"
+                        src="/brand-light.png"
+                        alt=""
+                    />
                     <span class="sub">"fleet"</span>
                 </div>
                 <div class="topbar-status">
@@ -905,6 +939,22 @@ fn App() -> impl IntoView {
                     </span>
                 </div>
                 <div class="topbar-actions">
+                    <button
+                        class="secondary theme-toggle"
+                        data-testid="theme-toggle"
+                        on:click=move |_| {
+                            theme
+                                .update(|value| {
+                                    *value = if value == "dark" {
+                                        "light".to_owned()
+                                    } else {
+                                        "dark".to_owned()
+                                    };
+                                })
+                        }
+                    >
+                        {move || if theme.get() == "dark" { "☀ 浅色" } else { "☾ 深色" }}
+                    </button>
                     <button
                         class="secondary"
                         data-testid="open-registry"

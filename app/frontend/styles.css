@@ -1,7 +1,8 @@
 /* runst M4 — Ember 暖色主题 (唯一基准: docs/design/DESIGN.md §8)
  *
- * 结构: token → 基础元素 → App Shell → 组件 → Leaflet 深色覆盖 → 响应式
+ * 结构: token → 基础元素 → App Shell → 组件 → Leaflet 覆盖 → 响应式
  * 规则: 暖黑画布 + 四级暖表面 + 发丝线; 橙色单一强调; 仅主按钮允许渐变/微光。
+ * 主题: :root 为暗色 Ember; :root[data-theme="light"] 覆盖为暖白亮色。
  * 气质: 呼应应用图标 (橙红齿轮 + 米白疾跑弧线 + 暖黑底)。
  */
 
@@ -37,6 +38,28 @@
   --overlay: rgb(0 0 0 / 66%);
   --on-accent: #1c0d05;
 
+  /* 卡片抬升: 暗色保留极轻顶部高光; 亮色换成柔和暖阴影。 */
+  --card-shadow: inset 0 1px 0 rgb(255 255 255 / 4%);
+  --inset-highlight: inset 0 1px 0 rgb(255 255 255 / 4%);
+
+  /* 主 CTA 边框 / 辉光 (仅主按钮使用, 避免抢次级动作)。 */
+  --cta-border: rgb(255 138 61 / 55%);
+  --cta-border-hover: rgb(255 170 110 / 70%);
+  --cta-shadow-hover: 0 8px 20px rgb(255 106 26 / 24%);
+  --cta-shadow-active: 0 3px 10px rgb(255 106 26 / 16%);
+
+  /* 状态点 / 地图圆点 / 空状态暖光。 */
+  --status-online-glow:
+    0 0 0 2px rgb(255 106 26 / 16%),
+    0 0 6px rgb(255 106 26 / 45%);
+  --map-dot-fill: var(--cream);
+  --map-dot-ring: 0 0 0 2px rgb(11 8 6 / 55%);
+  --empty-glow: radial-gradient(
+    ellipse at 50% 40%,
+    rgb(255 106 26 / 7%),
+    transparent 62%
+  );
+
   /* 间距 (4px 网格) */
   --space-1: 4px;
   --space-2: 8px;
@@ -64,6 +87,56 @@
   --ease-out: cubic-bezier(0.2, 0, 0, 1);
 
   accent-color: var(--accent);
+}
+
+/* 亮色: 暖白画布 + 白色表面 + 深暖灰文本; 橙色强调保持同一语义。
+ * 只覆盖颜色与抬升 token, 布局/间距/圆角与暗色完全一致。 */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --canvas: #fbf8f4;
+  --surface-1: #ffffff;
+  --surface-2: #f6f1ea;
+  --surface-3: #efe7dd;
+  --surface-4: #e8ded2;
+  --hairline: #e6dcd1;
+  --hairline-strong: #cfbfae;
+  --ink: #1c1c1e;
+  --ink-muted: #4a423b;
+  --ink-subtle: #7a6f65;
+  --ink-tertiary: #a09488;
+  --accent: #e55306;
+  --accent-hover: #f26a1f;
+  --accent-pressed: #c84605;
+  --on-accent: #1c0d05;
+  --accent-soft: rgb(229 83 6 / 10%);
+  --glow: 0 6px 18px rgb(229 83 6 / 14%);
+  --overlay: rgb(28 28 30 / 35%);
+  --success: #2e7d32;
+  --warning: #b26a00;
+  --danger: #c62828;
+  --card-shadow:
+    0 1px 2px rgb(45 30 15 / 6%),
+    0 8px 24px rgb(45 30 15 / 4%);
+
+  /* 暗色专用的暖米白在亮色下转为暖深色 (选中会话键等)。 */
+  --cream: #3a2a1e;
+  --accent-gradient: linear-gradient(135deg, var(--accent-hover), var(--accent));
+  --inset-highlight: none;
+  --cta-border: rgb(229 83 6 / 42%);
+  --cta-border-hover: rgb(242 106 31 / 62%);
+  --cta-shadow-hover: 0 8px 20px rgb(229 83 6 / 20%);
+  --cta-shadow-active: 0 3px 10px rgb(229 83 6 / 14%);
+  --status-online-glow:
+    0 0 0 2px rgb(229 83 6 / 12%),
+    0 0 6px rgb(229 83 6 / 35%);
+  --map-dot-fill: var(--surface-1);
+  --map-dot-ring: 0 0 0 2px rgb(255 255 255 / 70%);
+  --empty-glow: radial-gradient(
+    ellipse at 50% 40%,
+    rgb(229 83 6 / 5%),
+    transparent 62%
+  );
 }
 
 /* ---------- 基础元素 ---------- */
@@ -239,7 +312,7 @@ button.danger:hover:not(:disabled) {
 button.primary,
 button[data-testid="btn-run"],
 button.secondary[data-testid="btn-run"] {
-  border-color: rgb(255 138 61 / 55%);
+  border-color: var(--cta-border);
   background: var(--accent-gradient);
   color: var(--on-accent);
   box-shadow: var(--glow);
@@ -255,10 +328,10 @@ button.secondary[data-testid="btn-run"] {
 button.primary:hover:not(:disabled),
 button[data-testid="btn-run"]:hover:not(:disabled),
 button.secondary[data-testid="btn-run"]:hover:not(:disabled) {
-  border-color: rgba(255, 170, 110, 70%);
+  border-color: var(--cta-border-hover);
   background: var(--accent-gradient);
   color: var(--on-accent);
-  box-shadow: 0 8px 20px rgb(255 106 26 / 24%);
+  box-shadow: var(--cta-shadow-hover);
   filter: brightness(1.07);
   transform: translateY(-1px);
 }
@@ -268,7 +341,7 @@ button[data-testid="btn-run"]:active:not(:disabled),
 button.secondary[data-testid="btn-run"]:active:not(:disabled) {
   border-color: var(--accent-pressed);
   background: var(--accent-pressed);
-  box-shadow: 0 3px 10px rgb(255 106 26 / 16%);
+  box-shadow: var(--cta-shadow-active);
   filter: none;
   transform: none;
 }
@@ -415,38 +488,48 @@ label.file input[type="file"]::file-selector-button:hover {
 
 .brand {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
-  gap: var(--space-2);
+  gap: 10px;
   min-width: 0;
 }
 
-/* 品牌区: 22px 图标 + 字标, 呼应应用图标 (橙齿轮 + 米白弧线)。 */
-.brand-icon {
+/* 品牌艺术字: 同一 29px 高度保持两套 PNG 的视觉比例; 透明背景不拉伸。
+ * 暗色显示白字+橙弧, 亮色显示深灰字+橙弧; 默认暗色。 */
+.brand-wordmark {
+  display: block;
   flex: 0 0 auto;
-  width: 22px;
-  height: 22px;
-  border: 1px solid var(--hairline-strong);
-  border-radius: 6px;
-  object-fit: cover;
+  width: 108px;
+  height: 29px;
+  object-fit: contain;
+  object-position: left center;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
-.brand-mark {
-  color: var(--cream);
-  font-size: 16px;
-  font-weight: 650;
-  letter-spacing: -0.2px;
+.brand-wordmark-light {
+  display: none;
 }
 
+:root[data-theme="light"] .brand-wordmark-dark {
+  display: none;
+}
+
+:root[data-theme="light"] .brand-wordmark-light {
+  display: block;
+}
+
+/* FLEET 字标: 与艺术字底边对齐, 作为轻量副标不抢主字标。 */
 .brand .sub {
-  padding: 1px 6px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-pill);
-  color: color-mix(in srgb, var(--cream) 68%, var(--ink-subtle));
-  font-size: 10px;
+  align-self: flex-end;
+  margin-bottom: 2px;
+  color: var(--ink-subtle);
+  font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  line-height: 1.5;
+  letter-spacing: 0.12em;
+  line-height: 1;
   text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .topbar-status {
@@ -479,6 +562,20 @@ label.file input[type="file"]::file-selector-button:hover {
 .topbar-actions button {
   padding: 6px 12px;
   font-size: 13px;
+}
+
+/* 主题切换: 紧凑次级按钮, hover 只给暖边框; 不与橙色 CTA 抢视觉。 */
+.topbar-actions .theme-toggle {
+  gap: var(--space-1);
+  padding: 6px 10px;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+.topbar-actions .theme-toggle:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--hairline));
+  background: var(--surface-2);
+  color: var(--ink);
 }
 
 .workspace {
@@ -540,7 +637,7 @@ label.file input[type="file"]::file-selector-button:hover {
   border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
   background: var(--surface-1);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 4%);
+  box-shadow: var(--card-shadow);
 }
 
 .rail-head {
@@ -600,7 +697,7 @@ label.file input[type="file"]::file-selector-button:hover {
   border-color: color-mix(in srgb, var(--accent) 32%, var(--hairline));
   border-left-color: var(--accent);
   background: var(--accent-soft);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 4%);
+  box-shadow: var(--inset-highlight);
 }
 
 .session-tile.selected .session-key {
@@ -634,7 +731,7 @@ label.file input[type="file"]::file-selector-button:hover {
   border-color: var(--hairline);
   border-radius: var(--radius-md);
   background: var(--surface-2);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 4%);
+  box-shadow: var(--card-shadow);
 }
 
 .rail .card-head {
@@ -666,7 +763,7 @@ label.file input[type="file"]::file-selector-button:hover {
   border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
   background: var(--surface-1);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 4%);
+  box-shadow: var(--card-shadow);
 }
 
 .card-head {
@@ -752,9 +849,7 @@ label.file input[type="file"]::file-selector-button:hover {
 /* 在线: 橙色暖光小点 (呼应图标); 运行中保持语义绿。 */
 .status-dot.online {
   background: var(--accent);
-  box-shadow:
-    0 0 0 2px rgb(255 106 26 / 16%),
-    0 0 6px rgb(255 106 26 / 45%);
+  box-shadow: var(--status-online-glow);
 }
 
 .status-dot.playing {
@@ -815,7 +910,7 @@ label.file input[type="file"]::file-selector-button:hover {
   border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
   background: var(--surface-1);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 4%);
+  box-shadow: var(--card-shadow);
 }
 
 .route-editor {
@@ -929,9 +1024,9 @@ input.search-input {
   min-height: 9rem;
   color: var(--ink-subtle);
   text-align: center;
-  /* 唯一允许的极淡暖色径向光 (≤8%), 呼应图标暖底。 */
+  /* 极淡暖色径向光: 暗色 7%, 亮色降到 5% 的低透明浅暖光。 */
   background:
-    radial-gradient(ellipse at 50% 40%, rgb(255 106 26 / 7%), transparent 62%),
+    var(--empty-glow),
     var(--surface-1);
 }
 
@@ -1254,6 +1349,33 @@ pre.log {
   color: var(--ink);
 }
 
+/* 亮色地图: 容器/控件/attribution 全部走 token; 橙色链接用 accent-pressed
+ * 提升白底可读性, attribution 小字改用 ink-muted。 */
+:root[data-theme="light"] .leaflet-container {
+  background: var(--surface-2);
+}
+
+:root[data-theme="light"] .leaflet-container a {
+  color: var(--accent-pressed);
+}
+
+:root[data-theme="light"] .leaflet-container a:hover {
+  color: var(--accent-hover);
+}
+
+:root[data-theme="light"] .leaflet-container .leaflet-control-attribution {
+  color: var(--ink-muted);
+}
+
+:root[data-theme="light"] .leaflet-container .leaflet-control-attribution a {
+  color: var(--ink-muted);
+}
+
+:root[data-theme="light"] .leaflet-bar a.leaflet-disabled,
+:root[data-theme="light"] .leaflet-control-zoom a.leaflet-disabled {
+  color: var(--ink-subtle);
+}
+
 .leaflet-attribution-flag {
   display: none !important;
 }
@@ -1310,7 +1432,7 @@ pre.log {
   border-right-color: var(--surface-2);
 }
 
-/* 路线编辑圆点: 白底紫边 (map.js 生成 divIcon)。 */
+/* 路线编辑圆点: 主题化填充 + 橙色描边 (map.js 生成 divIcon)。 */
 .leaflet-container .runst-route-dot {
   border: 0;
   background: transparent;
@@ -1321,8 +1443,8 @@ pre.log {
   height: 14px;
   border: 2px solid var(--accent);
   border-radius: 50%;
-  background: var(--cream);
-  box-shadow: 0 0 0 2px rgb(11 8 6 / 55%);
+  background: var(--map-dot-fill);
+  box-shadow: var(--map-dot-ring);
   box-sizing: border-box;
 }
 
@@ -1339,15 +1461,25 @@ pre.log {
 }
 
 /* 深色底图: OSM 瓦片 + 反色滤镜 (只作用瓦片层, 不影响路线/播放点)。
-   CARTO dark_all 需要 API key, 故用该方案保持无密钥可用。 */
-.map-dark-tiles .leaflet-tile-pane {
+   CARTO dark_all 需要 API key, 故用该方案保持无密钥可用。
+   滤镜只在暗色主题生效: 亮色下即使 map.js 保留 map-dark-tiles 类,
+   也显示 OSM 原色 (map-fallback-light 无需额外滤镜)。 */
+:root[data-theme="dark"] .map-dark-tiles .leaflet-tile-pane {
   filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.9)
     sepia(0.18) saturate(1.15);
 }
 
-/* 浅色回退: 去掉滤镜 (瓦片加载失败/用户切换时)。 */
-.map-fallback-light .leaflet-tile-pane {
+/* 亮色回退/亮色主题: 明确去掉瓦片滤镜。 */
+.map-fallback-light .leaflet-tile-pane,
+:root[data-theme="light"] .leaflet-tile-pane {
   filter: none;
+}
+
+/* 亮色可读性: tertiary 在暖白底上过淡, 正文/脚注/占位改用 subtle。 */
+:root[data-theme="light"] .topbar-status .small,
+:root[data-theme="light"] .app-shell > footer,
+:root[data-theme="light"] input::placeholder {
+  color: var(--ink-subtle);
 }
 
 /* ---------- 响应式: <980px 上下布局, 地图优先 ---------- */
@@ -1418,6 +1550,11 @@ pre.log {
   .topbar {
     gap: var(--space-2);
     padding: 0 var(--space-3);
+  }
+
+  .brand-wordmark {
+    height: 25px;
+    width: auto;
   }
 
   .topbar-status .small,

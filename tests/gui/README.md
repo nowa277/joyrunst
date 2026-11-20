@@ -1,7 +1,7 @@
 # runst M4 GUI 回归（tests/gui）
 
-把 M3 的 13 项 GUI 回归固化进仓库，并补齐 M4 的 3 项（无会话 / 会话切换 / 离线），
-共 **16 个用例**。使用 `playwright-core` 驱动系统 Chrome，**不下载浏览器**；
+把 M3 的 13 项 GUI 回归固化进仓库，并补齐 M4 的 4 项（无会话 / 会话切换 / 离线 / 明暗主题），
+共 **17 个用例**。使用 `playwright-core` 驱动系统 Chrome，**不下载浏览器**；
 真实鼠标/键盘/文件上传/download/`window.confirm` accept。
 
 ## 前置
@@ -48,7 +48,7 @@ npm test             # 输出 /tmp/m4gui-test/results.json + PNG
 
 编号沿用 M3/M4 验收表；为了依赖（日志/开跑必须在停止前），实际顺序为：
 
-`1 → 14 → 2 → 3 → 4 → 5 → 6 → 7 → 10 → 11 → 12 → 15 → 8 → 13 → 9 → 16`
+`1 → 14 → 2 → 3 → 4 → 5 → 6 → 7 → 10 → 11 → 12 → 15 → 8 → 13 → 9 → 16 → 17`
 
 | # | 用例 | 关键断言 |
 |---|---|---|
@@ -68,6 +68,7 @@ npm test             # 输出 /tmp/m4gui-test/results.json + PNG
 | 14 | 无会话未绑定 | 地图可编辑/导入；保存 disabled；提示「未选择会话」 |
 | 15 | 会话切换 | 仅 1 台则 SKIP；≥2 台验证选中态 + 无 current 会话播放点 clear |
 | 16 | 离线/瓦片 | `setOffline(true)` 或瓦片 abort → `offline-note`/`tile-note`；路线仍在；无 pageerror |
+| 17 | 明暗双主题/艺术字 | 默认 dark；切 light 后亮色艺术字显示/暗色隐藏、地图滤镜移除、无横向溢出；reload 持久化；切回 dark |
 
 ## 用例 9 的设备归零（REA MCP）
 
