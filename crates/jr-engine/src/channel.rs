@@ -418,6 +418,89 @@ impl TestProviderChannel {
             Provider::Both => unreachable!("Both never registers as a provider"),
         }
     }
+
+    /// 注册测试 provider 并启用 (android.py:204-217 的命令序列)。
+    async fn add_test_provider(&self, name: &str) -> Result<(), EngineError> {
+        self.adb
+            .shell_checked(
+                &self.udid,
+                &[
+                    "cmd",
+                    "location",
+                    "providers",
+                    "add-test-provider",
+                    name,
+                    "--requiresSatellite",
+                    "--supportsAltitude",
+                    "--supportsSpeed",
+                    "--supportsBearing",
+                ],
+                ADB_TIMEOUT,
+            )
+            .await?;
+        self.adb
+            .shell_checked(
+                &self.udid,
+                &[
+                    "cmd",
+                    "location",
+                    "providers",
+                    "set-test-provider-enabled",
+                    name,
+                    "true",
+                ],
+                ADB_TIMEOUT,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// 确保 provider 处于 test 状态。真机发现: Joyrun 启动跑步时会把 shell 注册的
+    /// test provider 还原成非 test provider, 后续 set-test-provider-location 报
+    /// "not a test provider"。这里先 remove 残留再重新 add, 使状态可恢复。
+    async fn ensure_provider(&mut self, provider: Provider) -> Result<(), EngineError> {
+        if self.providers.contains(&provider) {
+            return Ok(());
+        }
+        let name = Self::provider_name(provider);
+        let _ = self
+            .adb
+            .shell_checked(
+                &self.udid,
+                &["cmd", "location", "providers", "remove-test-provider", name],
+                ADB_TIMEOUT,
+            )
+            .await;
+        self.add_test_provider(name).await?;
+        self.providers.push(provider);
+        Ok(())
+    }
+
+    async fn set_test_location(
+        &self,
+        name: &str,
+        location: &str,
+        accuracy: f64,
+    ) -> Result<(), EngineError> {
+        self.adb
+            .shell_checked(
+                &self.udid,
+                &[
+                    "cmd",
+                    "location",
+                    "providers",
+                    "set-test-provider-location",
+                    name,
+                    "--location",
+                    location,
+                    "--accuracy",
+                    &fmt_num(accuracy),
+                ],
+                ADB_TIMEOUT,
+            )
+            .await?;
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -451,62 +534,28 @@ impl InjectChannel for TestProviderChannel {
                 continue;
             }
             let name = Self::provider_name(*provider);
-            if !self.providers.contains(provider) {
-                self.adb
-                    .shell_checked(
-                        &self.udid,
-                        &[
-                            "cmd",
-                            "location",
-                            "providers",
-                            "add-test-provider",
-                            name,
-                            "--requiresSatellite",
-                            "--supportsAltitude",
-                            "--supportsSpeed",
-                            "--supportsBearing",
-                        ],
-                        ADB_TIMEOUT,
-                    )
-                    .await?;
-                self.providers.push(*provider);
-                self.adb
-                    .shell_checked(
-                        &self.udid,
-                        &[
-                            "cmd",
-                            "location",
-                            "providers",
-                            "set-test-provider-enabled",
-                            name,
-                            "true",
-                        ],
-                        ADB_TIMEOUT,
-                    )
-                    .await?;
-            }
+            self.ensure_provider(*provider).await?;
             let accuracy = match provider {
                 Provider::Gps => self.options.gps_accuracy,
                 Provider::Network => self.options.network_accuracy,
                 Provider::Both => unreachable!(),
             };
-            self.adb
-                .shell_checked(
-                    &self.udid,
-                    &[
-                        "cmd",
-                        "location",
-                        "providers",
-                        "set-test-provider-location",
-                        name,
-                        "--location",
-                        &location,
-                        "--accuracy",
-                        &fmt_num(accuracy),
-                    ],
-                    ADB_TIMEOUT,
-                )
-                .await?;
+            if let Err(error) = self.set_test_location(name, &location, accuracy).await {
+                // Joyrun 启动跑步时会把 test provider 还原为非 test 状态; 重新注册后
+                // 重试一次, 避免整个会话掉线/冻结在起点。
+                if error.to_string().contains("not a test provider") {
+                    tracing::warn!(
+                        udid = %self.udid,
+                        provider = name,
+                        "test provider 被系统/应用重置, 重新注册后重试"
+                    );
+                    self.providers.retain(|candidate| candidate != provider);
+                    self.ensure_provider(*provider).await?;
+                    self.set_test_location(name, &location, accuracy).await?;
+                } else {
+                    return Err(error);
+                }
+            }
             self.last_updates.insert(name.to_owned(), now);
             self.injections.insert(
                 name.to_owned(),
@@ -522,7 +571,17 @@ impl InjectChannel for TestProviderChannel {
     }
 
     async fn arm(&mut self) -> Result<(), EngineError> {
-        Ok(()) // testprovider 通道无 feed 开关
+        // connect 成功与每次 start 都重新确保 test provider 处于 test 状态:
+        // Joyrun/系统可能在上一次播放后把它还原, 导致后续注入全部失败。
+        let selected: Vec<Provider> = match self.options.provider {
+            Provider::Gps => vec![Provider::Gps],
+            Provider::Network => vec![Provider::Network],
+            Provider::Both => vec![Provider::Gps, Provider::Network],
+        };
+        for provider in selected {
+            self.ensure_provider(provider).await?;
+        }
+        Ok(())
     }
 
     async fn clear(&mut self) -> Result<(), EngineError> {
