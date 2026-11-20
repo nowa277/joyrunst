@@ -291,6 +291,10 @@ fn parse_mdns_services(text: &str) -> Vec<MdnsService> {
             let name = parts.next()?.to_owned();
             let service_type = parts.next()?.to_owned();
             let address = parts.next()?.to_owned();
+            // 只接受 mDNS 服务类型行 (跳过 "List of discovered mdns services" 等表头/提示行)
+            if !service_type.contains("._tcp") && !service_type.contains("._udp") {
+                return None;
+            }
             let kind = if service_type.contains("_adb-tls-connect") {
                 MdnsKind::Connect
             } else if service_type.contains("_adb-tls-pairing") {

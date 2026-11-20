@@ -54,10 +54,20 @@ cargo fmt --check
 | 项 | 结果 | 备注 |
 |---|---|---|
 | §0 无设备门禁 | ✅ 141 测试 0 失败 / clippy 0 / fmt clean | `61bba82` 时点 |
-| §1.1 双设备并行 | ⏳ 待 huawei 空闲时补测 | 单设备路径 (vivo) 全过 |
+| §1.1 双设备并行 | ✅ **2026-11-20 全过** (huawei USB/settings + vivo 无线调试/testprovider 同时播放; 隔离/重复拒绝/active 绑定) | 注入面双通道各有 gps evidence; 见下 |
 | §1.2 看门狗 | ✅ 2026-11-20 真机实测: 模拟拆 provider → error → 自动重连恢复 playing | injections.gps 重建 |
 | §1.3 接入状态机 | ✅ 2026-11-20 vivo 10 步全绿 (仅登录为设计内人工节点) | 自动登记 dev_10cd9d0fr0001jd (port 8765) |
 | §1.4 人脸 | ✅ 备份回推管线 + 设备侧字节校验 (脚本 ARG_MAX bug 修复后重跑) | 不覆盖用户现有脸图 |
 | §1.5 registry | ✅ 自动 upsert + 备份目录 | ~/.runst/backups |
 | 手机侧 | ✅ 用户确认: app 成功适配虚拟定位与路线 | 2026-11-20 |
 | WiFi 无线调试 (mDNS 发现+配对+连接) | ✅ 2026-11-20 用户实测: vivo 无线接入成功 (GUI 点击完成, 无数据线) | feature `80b52f0`; 期望形态 "开 WiFi 即识别" 达成 |
+
+## 3. 双设备并行实录 (2026-11-20, API 驱动)
+
+- 设备: huawei MKB4C20611016287 (USB, settings) + vivo 192.168.1.137:32817 (无线调试, testprovider)
+- connect 两会话 → 均 ready; 各自 import/route/start → 均 playing、里程独立推进
+- 注入面: 两会话 diagnostics.injections 各有 gps (settings 通道与 testprovider 通道同时生效)
+- 隔离: pause vivo → huawei 持续 playing ✓
+- 重复 connect vivo → 400 `already has an active session` ✓
+- RS 兼容端点绑定 active 会话 ✓; 收尾双会话清空 ✓
+- 备注: huawei 的 `settings get global jrpos` 设备侧 8 位小数已在 M1 §3 实证; 本次未重复。
