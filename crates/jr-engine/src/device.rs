@@ -23,6 +23,59 @@ pub struct SessionEntry {
     pub key: String,
     pub handle: Handle,
     pub watchdog: Option<tokio::task::JoinHandle<()>>,
+    /// 连接目标 (重启恢复用)。
+    target: SavedTarget,
+    /// 守卫最近一次状态 (由 server 经 [`Fleet::set_guard`] 维护; 重启后据此恢复)。
+    guard: bool,
+}
+
+/// 持久化的连接目标 — fleet.json 序列化形态。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum SavedTarget {
+    Udid { value: String },
+    Address { value: String },
+}
+
+impl SavedTarget {
+    fn from_target(target: &Target) -> Self {
+        match target {
+            Target::Udid(v) => Self::Udid { value: v.clone() },
+            Target::Address(v) => Self::Address { value: v.clone() },
+        }
+    }
+
+    /// 还原为连接目标。
+    #[must_use]
+    pub fn to_target(&self) -> Target {
+        match self {
+            Self::Udid { value } => Target::Udid(value.clone()),
+            Self::Address { value } => Target::Address(value.clone()),
+        }
+    }
+
+    #[must_use]
+    pub fn value(&self) -> &str {
+        match self {
+            Self::Udid { value } | Self::Address { value } => value,
+        }
+    }
+}
+
+/// 重启恢复候选 — 上次运行时的会话台账。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SavedSession {
+    pub key: String,
+    pub target: SavedTarget,
+    /// 上次退出时守卫是否在跑 (恢复成功后由 server 重新拉起)。
+    #[serde(default)]
+    pub guard: bool,
+}
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct FleetFile {
+    #[serde(default)]
+    sessions: Vec<SavedSession>,
 }
 
 /// 会话快照 — fleet API 聚合用。
@@ -41,6 +94,8 @@ pub struct Fleet {
     state_dir: Option<PathBuf>,
     watchdog: WatchdogPolicy,
     inner: Mutex<FleetInner>,
+    /// 启动时读入的恢复候选 (取走后清空)。
+    recovery: Mutex<Vec<SavedSession>>,
 }
 
 #[derive(Default)]
@@ -62,6 +117,7 @@ impl Fleet {
         watchdog: WatchdogPolicy,
     ) -> Arc<Self> {
         let discovery = Discovery::spawn(Arc::clone(&adb));
+        let recovery = Mutex::new(load_recovery(state_dir.as_deref()));
         Arc::new(Self {
             adb,
             spawner,
@@ -69,7 +125,70 @@ impl Fleet {
             state_dir,
             watchdog,
             inner: Mutex::new(FleetInner::default()),
+            recovery,
         })
+    }
+
+    /// 取走启动恢复候选 (server 启动任务调用; 取走即清空, 二次调用返回空)。
+    /// 调用方对每个候选执行 `connect(target)`; 成功且 `guard` 为真时重拉守卫。
+    #[must_use]
+    pub fn take_recovery_candidates(&self) -> Vec<SavedSession> {
+        std::mem::take(&mut *self.recovery.lock().expect("fleet recovery lock poisoned"))
+    }
+
+    /// 维护会话守卫状态并落盘 (server 的 guard-start/-stop 调用)。
+    pub fn set_guard(&self, key: &str, running: bool) {
+        let changed = {
+            let mut inner = self.inner.lock().expect("fleet lock poisoned");
+            match inner.sessions.get_mut(key) {
+                Some(entry) => {
+                    entry.guard = running;
+                    true
+                }
+                None => false,
+            }
+        };
+        if changed {
+            self.write_persist();
+        }
+    }
+
+    /// 当前持久化台账快照 (fleet API 可展示; 也供测试)。
+    #[must_use]
+    pub fn saved_sessions(&self) -> Vec<SavedSession> {
+        let inner = self.inner.lock().expect("fleet lock poisoned");
+        inner
+            .sessions
+            .values()
+            .map(|entry| SavedSession {
+                key: entry.key.clone(),
+                target: entry.target.clone(),
+                guard: entry.guard,
+            })
+            .collect()
+    }
+
+    /// 台账原子写: `<state_dir>/fleet.json` (state_dir 缺省 = 不持久化)。
+    fn write_persist(&self) {
+        let Some(dir) = &self.state_dir else {
+            return;
+        };
+        let file = FleetFile {
+            sessions: self.saved_sessions(),
+        };
+        let Ok(text) = serde_json::to_string_pretty(&file) else {
+            tracing::warn!("fleet 台账序列化失败");
+            return;
+        };
+        if let Err(error) = std::fs::create_dir_all(dir) {
+            tracing::warn!(error = %error, "fleet 台账目录创建失败");
+            return;
+        }
+        let path = dir.join("fleet.json");
+        let tmp = dir.join("fleet.json.tmp");
+        if let Err(error) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path)) {
+            tracing::warn!(error = %error, "fleet 台账写入失败");
+        }
     }
 
     /// 设备发现 (只读扫描, 不影响会话)。
@@ -186,6 +305,8 @@ impl Fleet {
                         key: key.clone(),
                         handle: handle.clone(),
                         watchdog: Some(watchdog),
+                        target: SavedTarget::from_target(&target),
+                        guard: false,
                     },
                 );
                 inner.active = Some(key.clone());
@@ -199,6 +320,7 @@ impl Fleet {
                 "device {resolved} already has an active session"
             )));
         }
+        self.write_persist();
         Ok((key, handle))
     }
 
@@ -221,10 +343,13 @@ impl Fleet {
         if let Some(wd) = entry.watchdog {
             wd.abort();
         }
-        entry
+        let result = entry
             .handle
             .call(|reply| Command::Disconnect { reply })
-            .await
+            .await;
+        // 台账同步 (无论命令成败, 会话已移出所有权表)
+        self.write_persist();
+        result
     }
 
     fn session_path(&self, key: &str) -> PathBuf {
@@ -242,5 +367,23 @@ impl Fleet {
             .clone()
             .unwrap_or_else(|| PathBuf::from("."))
             .join(format!("session-{safe}.json"))
+    }
+}
+
+/// 启动恢复: 读 `<state_dir>/fleet.json`; 文件缺失/损坏返回空 (best-effort)。
+fn load_recovery(state_dir: Option<&std::path::Path>) -> Vec<SavedSession> {
+    let Some(dir) = state_dir else {
+        return Vec::new();
+    };
+    let path = dir.join("fleet.json");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    match serde_json::from_str::<FleetFile>(&text) {
+        Ok(file) => file.sessions,
+        Err(error) => {
+            tracing::warn!(error = %error, "fleet 台账损坏, 忽略");
+            Vec::new()
+        }
     }
 }

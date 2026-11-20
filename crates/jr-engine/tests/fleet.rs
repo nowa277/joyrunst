@@ -184,3 +184,54 @@ async fn watchdog_auto_recovers_injection_after_failure() {
     }
     assert!(healed, "看门狗应自动重连并恢复播放");
 }
+
+#[tokio::test]
+async fn fleet_persistence_and_recovery_candidates() {
+    let name = "persist";
+    let dir = std::env::temp_dir().join(format!("jr-fleet-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let make = || {
+        let spawner = Arc::new(MockSpawner::new(ChannelMode::Settings));
+        let adb = Arc::new(jr_adb::Adb::from_path(PathBuf::from("/nonexistent")));
+        Fleet::new(
+            spawner,
+            adb,
+            Some(dir.clone()),
+            WatchdogPolicy { retries: 0 },
+        )
+    };
+    let fleet = make();
+    let (k, _h) = fleet
+        .connect(Target::Udid("dev-a".into()), AndroidOptions::default())
+        .await
+        .expect("connect");
+    fleet.set_guard(&k, true);
+    // 台账落盘: 会话 + 守卫标志
+    let text = std::fs::read_to_string(dir.join("fleet.json")).expect("fleet.json");
+    assert!(text.contains("dev-a"), "台账内容: {text}");
+    assert!(text.contains("\"guard\": true"), "守卫标志: {text}");
+    fleet.disconnect(&k).await.expect("disconnect");
+    let text =
+        std::fs::read_to_string(dir.join("fleet.json")).expect("fleet.json after disconnect");
+    assert!(!text.contains("dev-a"), "断开后应清空: {text}");
+
+    // 重建 Fleet: recovery 候选可取且只能取一次
+    let _ = fleet
+        .connect(Target::Udid("dev-b".into()), AndroidOptions::default())
+        .await
+        .expect("connect b");
+    drop(fleet); // 模拟进程退出 (台账保留)
+    let fleet2 = make();
+    let candidates = fleet2.take_recovery_candidates();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].key, "dev-b");
+    assert!(fleet2.take_recovery_candidates().is_empty(), "候选只取一次");
+    // 恢复 = 用候选目标重连
+    let (recovered, _h) = fleet2
+        .connect(candidates[0].target.to_target(), AndroidOptions::default())
+        .await
+        .expect("recover connect");
+    assert_eq!(recovered, "dev-b");
+    let _ = std::fs::remove_dir_all(&dir);
+}

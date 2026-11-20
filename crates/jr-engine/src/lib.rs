@@ -24,7 +24,7 @@ pub use channel::{
     AndroidOptions, ChannelMode, ChannelSpawner, Diagnostics, InjectChannel, Injection, Provider,
     RealSpawner, connect,
 };
-pub use device::{Fleet, SessionStatus};
+pub use device::{Fleet, SavedSession, SavedTarget, SessionStatus};
 pub use machine::{Command, DeviceActor, Discovery, Handle, RouteInfo, State, Status};
 pub use watchdog::WatchdogPolicy;
 
