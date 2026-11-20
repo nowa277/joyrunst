@@ -331,6 +331,8 @@ impl DeviceActor {
             speed: 0.0,
             pending: 0.0,
             last_tick: Instant::now(),
+            last_save: Instant::now(),
+            restore: None,
             error: None,
             status_tx,
             discovery: discovery.clone(),
@@ -362,9 +364,20 @@ struct Machine {
     speed: f64,
     pending: f64,
     last_tick: Instant,
+    last_save: Instant,
+    /// 从 session 文件恢复的播放进度 (仅进程重启后使用)。
+    restore: Option<PlaybackRestore>,
     error: Option<String>,
     status_tx: watch::Sender<Status>,
     discovery: Discovery,
+}
+
+/// session 文件中的播放快照 — 进程重启后从该进度续跑。
+#[derive(Debug, Clone, Copy, Default)]
+struct PlaybackRestore {
+    distance: f64,
+    elapsed: f64,
+    laps: u64,
 }
 
 impl Machine {
@@ -436,6 +449,8 @@ impl Machine {
                 if self.state == State::Playing {
                     self.state = State::Paused;
                     self.speed = 0.0;
+                    self.last_save = Instant::now();
+                    let _ = self.save();
                 }
                 self.finish(Ok(()), reply).await;
             }
@@ -522,6 +537,7 @@ impl Machine {
         self.points = points;
         self.name = truncate_name(name);
         self.motion = None;
+        self.restore = None;
         self.save()?;
         if self.device.is_some() {
             self.send(self.points[0], true).await?;
@@ -544,6 +560,7 @@ impl Machine {
         self.points.clear();
         self.name.clear();
         self.motion = None;
+        self.restore = None;
         self.current = None;
         self.speed = 0.0;
         self.pending = 0.0;
@@ -582,8 +599,22 @@ impl Machine {
         }
         if self.state != State::Playing {
             if self.state != State::Paused {
-                self.motion = Some(Motion::new(&self.points, &self.settings));
-                self.send(self.points[0], true).await?;
+                let settings = self.settings;
+                let mut motion = match self.restore.take() {
+                    Some(saved) => Motion::resume(
+                        &self.points,
+                        &settings,
+                        saved.distance,
+                        saved.elapsed,
+                        saved.laps,
+                    ),
+                    None => Motion::new(&self.points, &settings),
+                };
+                // dt=0 取恢复后的当前位置; 新路线则等价于 points[0]。
+                // 不能无条件发 points[0], 否则重启续跑会瞬间跳回起点。
+                let launch = motion.advance(0.0, &settings).point;
+                self.send(launch, true).await?;
+                self.motion = Some(motion);
             }
             self.pending = 0.0;
             self.last_tick = Instant::now();
@@ -592,6 +623,8 @@ impl Machine {
                 device.arm().await?;
             }
             self.state = State::Playing;
+            self.last_save = Instant::now();
+            let _ = self.save();
         }
         Ok(())
     }
@@ -604,6 +637,7 @@ impl Machine {
             State::Idle
         };
         self.motion = None;
+        self.restore = None;
         self.speed = 0.0;
         if let Some(device) = self.device.as_mut() {
             tokio::time::timeout(CLEAR_TIMEOUT, device.clear())
@@ -611,6 +645,8 @@ impl Machine {
                 .map_err(|_| EngineError::Channel("clear timed out".into()))??;
         }
         self.current = None;
+        self.last_save = Instant::now();
+        self.save()?;
         Ok(())
     }
 
@@ -626,6 +662,8 @@ impl Machine {
         self.current = None;
         self.speed = 0.0;
         self.motion = None;
+        self.restore = None;
+        let _ = self.save();
         Ok(())
     }
 
@@ -698,6 +736,11 @@ impl Machine {
         } else if done {
             self.state = State::Completed;
         }
+        // 秒级快照: 进程被杀后最多丢 ~1s 进度, 重启从当前位置续跑。
+        if now.duration_since(self.last_save).as_secs_f64() >= 1.0 {
+            self.last_save = now;
+            let _ = self.save();
+        }
         self.publish();
     }
 
@@ -742,28 +785,49 @@ impl Machine {
         let Ok(text) = std::fs::read_to_string(path) else {
             return;
         };
-        let parse = || -> Result<(String, Vec<Point>, Settings), String> {
-            let data: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-            let settings = Settings::parse(&data["settings"]).map_err(|e| e.to_string())?;
-            let raw = data["points"].as_array().ok_or("missing points")?;
-            let points: Vec<Point> = raw
-                .iter()
-                .map(|p| {
-                    Ok(Point::new(
-                        p["lat"].as_f64().ok_or("missing lat")?,
-                        p["lng"].as_f64().ok_or("missing lng")?,
-                    ))
-                })
-                .collect::<Result<_, String>>()?;
-            let points = route_points(&points).map_err(|e| e.to_string())?;
-            let name = data["name"].as_str().unwrap_or("Route");
-            Ok((truncate_name(name.to_owned()), points, settings))
-        };
+        let parse =
+            || -> Result<(String, Vec<Point>, Settings, Option<PlaybackRestore>), String> {
+                let data: serde_json::Value =
+                    serde_json::from_str(&text).map_err(|e| e.to_string())?;
+                let settings = Settings::parse(&data["settings"]).map_err(|e| e.to_string())?;
+                let raw = data["points"].as_array().ok_or("missing points")?;
+                let points: Vec<Point> = raw
+                    .iter()
+                    .map(|p| {
+                        Ok(Point::new(
+                            p["lat"].as_f64().ok_or("missing lat")?,
+                            p["lng"].as_f64().ok_or("missing lng")?,
+                        ))
+                    })
+                    .collect::<Result<_, String>>()?;
+                let points = route_points(&points).map_err(|e| e.to_string())?;
+                let name = data["name"].as_str().unwrap_or("Route");
+                // 可选字段: 兼容旧 RS session 文件 (无 playback 时从起点开始)。
+                let playback = data.get("playback").and_then(|value| {
+                    let distance = value.get("distance")?.as_f64()?;
+                    let elapsed = value.get("elapsed")?.as_f64()?;
+                    let laps = value
+                        .get("laps")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0);
+                    (distance.is_finite()
+                        && distance >= 0.0
+                        && elapsed.is_finite()
+                        && elapsed >= 0.0)
+                        .then_some(PlaybackRestore {
+                            distance,
+                            elapsed,
+                            laps,
+                        })
+                });
+                Ok((truncate_name(name.to_owned()), points, settings, playback))
+            };
         match parse() {
-            Ok((name, points, settings)) => {
+            Ok((name, points, settings, playback)) => {
                 self.name = name;
                 self.points = points;
                 self.settings = settings;
+                self.restore = playback;
             }
             Err(e) => {
                 self.error = Some(format!("Saved session could not be loaded: {e}"));
@@ -783,10 +847,21 @@ impl Machine {
             .collect();
         let settings =
             serde_json::to_value(self.settings).map_err(|e| EngineError::Channel(e.to_string()))?;
+        let playback = self
+            .motion
+            .as_ref()
+            .map_or(serde_json::Value::Null, |motion| {
+                serde_json::json!({
+                    "distance": motion.distance(),
+                    "elapsed": motion.elapsed(),
+                    "laps": motion.laps(),
+                })
+            });
         let doc = serde_json::json!({
             "name": self.name,
             "points": points,
             "settings": settings,
+            "playback": playback,
         });
         let text = serde_json::to_string(&doc).map_err(|e| EngineError::Channel(e.to_string()))?;
         if let Some(parent) = path.parent() {

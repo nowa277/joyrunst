@@ -613,6 +613,29 @@ mod ported {
         );
     }
 
+    /// 重启恢复: 从已行驶距离继续, 而不是回到起点。
+    #[test]
+    fn test_motion_resume_from_saved_progress() {
+        let points = route_points(&ROUTE_A).unwrap();
+        let settings = Settings {
+            speed_kmh: 3.6,
+            speed_variation_pct: 0.0,
+            lateral_variation_m: 0.0,
+            ..Settings::default()
+        };
+        let mut original = Motion::new(&points, &settings);
+        original.advance(30.0, &settings);
+        let (distance, elapsed) = (original.distance(), original.elapsed());
+        let mut resumed = Motion::resume(&points, &settings, distance, elapsed, original.laps());
+        assert!((resumed.distance() - distance).abs() < 1e-9);
+        assert!((resumed.elapsed() - elapsed).abs() < 1e-9);
+        // dt=0 取回当前位置, start 用它作为第一个注入点。
+        let point = resumed.advance(0.0, &settings).point;
+        let expected = original.advance(0.0, &settings).point;
+        assert!(distance_meters(point, expected) < 0.001);
+        assert!(resumed.advance(0.0, &settings).point != points[0]);
+    }
+
     /// 移植 test_motion.py:71-74 test_gpx_validation。
     #[test]
     fn test_gpx_validation() {

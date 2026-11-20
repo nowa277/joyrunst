@@ -401,6 +401,40 @@ impl Motion {
         }
     }
 
+    /// 从持久化的播放进度恢复: 距离/耗时/圈数用于续跑, 相位与横向噪声
+    /// 按耗时推进到同一时点, 避免重启后从起点重新开始。
+    #[must_use]
+    pub fn resume(
+        points: &[Point],
+        settings: &Settings,
+        distance: f64,
+        elapsed: f64,
+        laps: u64,
+    ) -> Self {
+        let mut motion = Self::new(points, settings);
+        let elapsed = if elapsed.is_finite() && elapsed > 0.0 {
+            elapsed
+        } else {
+            0.0
+        };
+        let distance = if distance.is_finite() && distance > 0.0 {
+            distance
+        } else {
+            0.0
+        };
+        motion.distance = if settings.loop_ && motion.total > 0.0 {
+            distance % motion.total
+        } else {
+            distance.min(motion.total)
+        };
+        motion.elapsed = elapsed;
+        motion.laps = laps;
+        let turns = elapsed / settings.variation_period;
+        motion.phase = (motion.phase + turns * TAU).rem_euclid(TAU);
+        motion.lateral_time = turns;
+        motion
+    }
+
     /// 推进 dt 秒, 返回下一个注入点。dt 允许 > interval (调用方已按
     /// `min(pending, 2*interval)` 截断 — playback.py:243-244 语义)。
     pub fn advance(&mut self, dt: f64, settings: &Settings) -> Step {

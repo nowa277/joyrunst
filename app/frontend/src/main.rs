@@ -1128,7 +1128,7 @@ fn App() -> impl IntoView {
             </Show>
 
             <footer class="muted small">
-                "数据源: 127.0.0.1:8820/api/fleet · 失败判断: 顶层 error 键"
+                "数据源: 127.0.0.1:8820/api/fleet"
             </footer>
         </main>
     }
@@ -1412,13 +1412,11 @@ fn SessionCard(
     };
 
     // 运行参数: 配速(分:秒/km)+波动/循环/种子, 整包 POST /settings。
+    // 后端在 playing 时锁定改参；播放中应用时由 UI 自动 pause → settings → start。
     let do_apply_settings = {
         let key = session_key.clone();
         move |_| {
-            if is_playing.get_untracked() {
-                card_error.set(Some("播放中不可修改运行参数 — 请先暂停或停止".to_owned()));
-                return;
-            }
+            let was_playing = is_playing.get_untracked();
             let pace_text = pace.get_untracked();
             let Some(seconds_per_km) = parse_pace(&pace_text) else {
                 card_error.set(Some("配速格式应为 分:秒/公里 (例如 5:30)".to_owned()));
@@ -1476,17 +1474,45 @@ fn SessionCard(
             card_error.set(None);
             card_note.set(None);
             spawn_local(async move {
+                if was_playing
+                    && let Err(error) =
+                        post_value(&format!("/api/fleet/{key}/pause"), "{}".to_owned()).await
+                {
+                    settings_applying.set(false);
+                    card_error.set(Some(format!("暂停失败，参数未应用: {error}")));
+                    return;
+                }
                 let result = post_value(&format!("/api/fleet/{key}/settings"), body).await;
-                settings_applying.set(false);
                 match result {
                     Ok(_) => {
-                        card_error.set(None);
-                        card_note.set(Some(format!(
-                            "参数已应用: 配速 {display}/km ({speed_kmh:.2} km/h)"
-                        )));
+                        let mut message =
+                            format!("参数已应用: 配速 {display}/km ({speed_kmh:.2} km/h)");
+                        if was_playing {
+                            match post_value(&format!("/api/fleet/{key}/start"), "{}".to_owned())
+                                .await
+                            {
+                                Ok(_) => message.push_str("，已继续跑步"),
+                                Err(error) => {
+                                    message.push_str("，续跑失败");
+                                    card_error
+                                        .set(Some(format!("参数已应用，但续跑失败: {error}")));
+                                }
+                            }
+                        }
+                        settings_applying.set(false);
+                        card_note.set(Some(message));
                         refresh_fleet(fleet, fleet_error);
                     }
-                    Err(error) => card_error.set(Some(error)),
+                    Err(error) => {
+                        // 改参失败也要把播放恢复回去，避免用户跑步被动中断。
+                        if was_playing {
+                            let _ = post_value(&format!("/api/fleet/{key}/start"), "{}".to_owned())
+                                .await;
+                        }
+                        settings_applying.set(false);
+                        card_error.set(Some(error));
+                        refresh_fleet(fleet, fleet_error);
+                    }
                 }
             });
         }
@@ -1559,6 +1585,33 @@ fn SessionCard(
             </div>
 
             <p>{move || metrics_text.get()}</p>
+
+            <div class="quick-pace" data-testid="quick-pace-row">
+                <strong>"配速"</strong>
+                <input
+                    type="text"
+                    placeholder="5:30"
+                    data-testid="quick-pace"
+                    bind:value=(pace, set_pace)
+                />
+                <span class="muted small">
+                    {move || {
+                        parse_pace(&pace.get())
+                            .map(|seconds| format!("≈ {:.2} km/h", 3600.0 / seconds))
+                            .unwrap_or_else(|| "格式: 5:30".to_owned())
+                    }}
+                </span>
+                <button
+                    class="primary"
+                    data-testid="quick-apply-settings"
+                    on:click=do_apply_settings.clone()
+                    disabled=move || busy.get() || settings_applying.get()
+                >
+                    {move || if settings_applying.get() { "应用中…" } else { "应用配速" }}
+                </button>
+                <span class="muted small">"播放中自动暂停并续跑"</span>
+            </div>
+
             <p class="muted">{move || route_text.get()}</p>
 
             <Show when=move || session_error.get().is_some()>
@@ -1750,7 +1803,7 @@ fn SessionCard(
             <div class="subcard" data-testid="settings-panel">
                 <div class="row">
                     <strong>"运行参数"</strong>
-                    <span class="muted small">"配速 / 波动 / 循环；播放中锁定"</span>
+                    <span class="muted small">"配速 / 波动 / 循环；播放中自动暂停续跑"</span>
                 </div>
                 <div class="row">
                     <label>
@@ -1801,14 +1854,12 @@ fn SessionCard(
                         class="primary"
                         data-testid="apply-settings"
                         on:click=do_apply_settings
-                        disabled=move || {
-                            busy.get() || settings_applying.get() || is_playing.get()
-                        }
+                        disabled=move || busy.get() || settings_applying.get()
                     >
                         {move || if settings_applying.get() { "应用中…" } else { "应用参数" }}
                     </button>
                     <Show when=move || is_playing.get()>
-                        <span class="muted small">"播放中不可修改 — 先暂停或停止"</span>
+                        <span class="muted small">"播放中应用会自动暂停并立即续跑"</span>
                     </Show>
                 </div>
             </div>

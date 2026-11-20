@@ -936,6 +936,25 @@ label.file-button:focus-within {
   min-width: 0;
 }
 
+/* 会话卡首屏快捷配速: 不滚动即可改配速 (播放中自动暂停/续跑)。 */
+.quick-pace {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-2) 0;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--surface-2);
+  min-width: 0;
+}
+
+.quick-pace input {
+  width: 72px;
+  font-family: var(--mono);
+}
+
 .subcard {
   display: flex;
   flex-direction: column;
