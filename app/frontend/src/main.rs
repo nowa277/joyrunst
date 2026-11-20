@@ -461,11 +461,14 @@ fn refresh_fleet(fleet: RwSignal<Option<FleetData>>, fleet_error: RwSignal<Optio
     });
 }
 
+#[allow(clippy::too_many_arguments)] // 信号组参数展开比打包 struct 更直观
 fn run_session_action(
     key: String,
     suffix: &'static str,
+    note: &'static str,
     busy: RwSignal<bool>,
     card_error: RwSignal<Option<String>>,
+    card_note: RwSignal<Option<String>>,
     fleet: RwSignal<Option<FleetData>>,
     fleet_error: RwSignal<Option<String>>,
 ) {
@@ -476,6 +479,7 @@ fn run_session_action(
         match result {
             Ok(_) => {
                 card_error.set(None);
+                card_note.set(Some(note.to_owned()));
                 refresh_fleet(fleet, fleet_error);
             }
             Err(e) => card_error.set(Some(e)),
@@ -483,11 +487,14 @@ fn run_session_action(
     });
 }
 
+#[allow(clippy::too_many_arguments)] // 同 run_session_action
 fn run_guard_action(
     key: String,
     suffix: &'static str,
+    note: &'static str,
     busy: RwSignal<bool>,
     card_error: RwSignal<Option<String>>,
+    card_note: RwSignal<Option<String>>,
     fleet: RwSignal<Option<FleetData>>,
     fleet_error: RwSignal<Option<String>>,
 ) {
@@ -505,6 +512,7 @@ fn run_guard_action(
                     card_error.set(Some(detail));
                 } else {
                     card_error.set(None);
+                    card_note.set(Some(note.to_owned()));
                 }
                 refresh_fleet(fleet, fleet_error);
             }
@@ -936,11 +944,8 @@ fn App() -> impl IntoView {
                 .unwrap_or_default()
         })
     };
-    let discovered_devices =
-        move || fleet.with(|f| f.as_ref().map(|f| f.discovered.clone()).unwrap_or_default());
-    let discovered_empty = Signal::derive(move || {
-        fleet.with(|f| f.as_ref().map(|f| f.discovered.is_empty()).unwrap_or(true))
-    });
+    let discovered_empty =
+        Signal::derive(move || fleet.with(|f| dedupe_devices(f.as_ref()).is_empty()));
 
     view! {
         <main class="app-shell">
@@ -1039,7 +1044,9 @@ fn App() -> impl IntoView {
                         </Show>
                         <div class="device-list">
                             <For
-                                each=discovered_devices
+                                each=move || {
+                                    fleet.with(|f| dedupe_devices(f.as_ref()))
+                                }
                                 key=|d| format!("{}|{}", d.platform, d.udid)
                                 children=move |d| view! {
                                     <DeviceCard device=d fleet=fleet fleet_error=fleet_error />
@@ -1052,17 +1059,17 @@ fn App() -> impl IntoView {
                         <div class="rail-head">
                             <h2>"WiFi 无线调试"</h2>
                         </div>
-                        <Show
-                            when=move || fleet.with(|f| f.as_ref().map(|f| !f.wifi.is_empty()).unwrap_or(false))
-                            fallback=move || view! {
-                                <p class="muted small">
-                                    "未发现无线调试服务 — 手机开发者选项 → 无线调试 开启后自动出现"
-                                </p>
-                            }
-                        >
+                            <Show
+                                when=move || fleet.with(|f| f.as_ref().map(|f| !f.wifi.is_empty()).unwrap_or(false))
+                                fallback=move || view! {
+                                    <p class="muted small">
+                                        "无待配对/直连服务 — 设备直连入口已并入上方设备列表"
+                                    </p>
+                                }
+                            >
                             <div class="device-list">
                                 <For
-                                    each=move || fleet.with(|f| f.as_ref().map(|f| f.wifi.clone()).unwrap_or_default())
+                                    each=move || fleet.with(|f| dedupe_wifi(f.as_ref()))
                                     key=|w| format!("{}|{}", w.kind, w.address)
                                     children=move |w| view! {
                                         <WifiCard service=w fleet=fleet fleet_error=fleet_error />
@@ -1205,7 +1212,6 @@ fn SessionCard(
     let card_note = RwSignal::new(None::<String>);
     let face_filename = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
-    let (cadence, set_cadence) = signal(String::new());
     let pipeline_steps = RwSignal::new(Vec::<StepInfo>::new());
     let log_open = RwSignal::new(false);
     let log_busy = RwSignal::new(false);
@@ -1247,9 +1253,6 @@ fn SessionCard(
     let (seed, set_seed) = signal(format!("{}", initial_settings.random_seed));
     let (loop_route, set_loop_route) = signal(initial_settings.loop_);
     let settings_applying = RwSignal::new(false);
-    let can_start = Signal::derive(move || {
-        connected.get() && matches!(state.get().as_str(), "ready" | "paused" | "completed")
-    });
     let udid_text = Signal::derive({
         let key = session_key.clone();
         move || {
@@ -1285,17 +1288,20 @@ fn SessionCard(
         move || fleet.with(|f| find_guard(f, &key).and_then(|g| g.last_log_tail.clone()))
     });
 
-    let do_start = {
-        let key = session_key.clone();
-        move |_| run_session_action(key.clone(), "start", busy, card_error, fleet, fleet_error)
-    };
     let do_pause = {
         let key = session_key.clone();
-        move |_| run_session_action(key.clone(), "pause", busy, card_error, fleet, fleet_error)
-    };
-    let do_stop = {
-        let key = session_key.clone();
-        move |_| run_session_action(key.clone(), "stop", busy, card_error, fleet, fleet_error)
+        move |_| {
+            run_session_action(
+                key.clone(),
+                "pause",
+                "已暂停 — 可改参数后继续",
+                busy,
+                card_error,
+                card_note,
+                fleet,
+                fleet_error,
+            )
+        }
     };
     let do_disconnect = {
         let key = session_key.clone();
@@ -1303,8 +1309,10 @@ fn SessionCard(
             run_session_action(
                 key.clone(),
                 "disconnect",
+                "已断开 — 注入已清理",
                 busy,
                 card_error,
+                card_note,
                 fleet,
                 fleet_error,
             )
@@ -1316,8 +1324,10 @@ fn SessionCard(
             run_guard_action(
                 key.clone(),
                 "guard-start",
+                "人脸守卫已开启 ✓",
                 busy,
                 card_error,
+                card_note,
                 fleet,
                 fleet_error,
             )
@@ -1329,8 +1339,10 @@ fn SessionCard(
             run_guard_action(
                 key.clone(),
                 "guard-stop",
+                "人脸守卫已停止",
                 busy,
                 card_error,
+                card_note,
                 fleet,
                 fleet_error,
             )
@@ -1379,38 +1391,6 @@ fn SessionCard(
         fetch_device_log(key_sv.get_value(), log_busy, device_log, log_error);
     };
 
-    // 步频: 整数优先, 否则小数; 非数字直接报错不发请求。
-    let do_cadence = {
-        let key = session_key.clone();
-        move |_| {
-            let raw = cadence.get_untracked();
-            let body = if let Ok(i) = raw.trim().parse::<i64>() {
-                json!({"cadence": i}).to_string()
-            } else if let Ok(f) = raw.trim().parse::<f64>() {
-                json!({"cadence": f}).to_string()
-            } else {
-                card_error.set(Some("步频需为数字".to_owned()));
-                return;
-            };
-            let key = key.clone();
-            busy.set(true);
-            card_error.set(None);
-            card_note.set(None);
-            spawn_local(async move {
-                let result = post_value(&format!("/api/fleet/{key}/step-cadence"), body).await;
-                busy.set(false);
-                match result {
-                    Ok(_) => {
-                        card_error.set(None);
-                        card_note.set(Some(format!("已应用步频 {} 步/分", raw.trim())));
-                        refresh_fleet(fleet, fleet_error);
-                    }
-                    Err(e) => card_error.set(Some(e)),
-                }
-            });
-        }
-    };
-
     // 运行参数: 配速(分:秒/km)+波动/循环/种子, 整包 POST /settings。
     // 后端在 playing 时锁定改参；播放中应用时由 UI 自动 pause → settings → start。
     let do_apply_settings = {
@@ -1423,8 +1403,10 @@ fn SessionCard(
                 return;
             };
             let speed_kmh = 3600.0 / seconds_per_km;
-            if !(0.1..=300.0).contains(&speed_kmh) {
-                card_error.set(Some("配速超出范围".to_owned()));
+            if !(1.0..=45.0).contains(&speed_kmh) {
+                card_error.set(Some(
+                    "配速超出合理范围 (1-45 km/h，即 4:00..60:00/km)".to_owned(),
+                ));
                 return;
             }
             let number = |text: String, min: f64, max: f64, label: &str| -> Option<f64> {
@@ -1620,11 +1602,13 @@ fn SessionCard(
 
             <div class="controls">
                 <button
-                    data-testid="btn-start"
-                    on:click=do_start
-                    disabled=move || busy.get() || !can_start.get()
+                    class="primary"
+                    data-testid="btn-run"
+                    on:click=do_pipeline_run
+                    disabled=move || busy.get()
+                    title="POST /api/fleet/{key}/run (409 时询问确认)"
                 >
-                    "开始"
+                    "⚡ 一键开跑"
                 </button>
                 <button
                     data-testid="btn-pause"
@@ -1634,11 +1618,13 @@ fn SessionCard(
                     "暂停"
                 </button>
                 <button
-                    data-testid="btn-stop"
-                    on:click=do_stop
-                    disabled=move || busy.get() || !connected.get()
+                    class="danger"
+                    data-testid="btn-stop-pipeline"
+                    on:click=do_pipeline_stop
+                    disabled=move || busy.get()
+                    title="POST /api/fleet/{key}/stop-pipeline (409 时询问确认)"
                 >
-                    "停止"
+                    "⏹ 一键停止"
                 </button>
                 <button
                     class="danger"
@@ -1654,24 +1640,6 @@ fn SessionCard(
             </div>
 
             <div class="controls">
-                <button
-                    class="secondary"
-                    data-testid="btn-run"
-                    on:click=do_pipeline_run
-                    disabled=move || busy.get()
-                    title="POST /api/fleet/{key}/run (409 时询问确认)"
-                >
-                    "⚡ 一键开跑"
-                </button>
-                <button
-                    class="danger"
-                    data-testid="btn-stop-pipeline"
-                    on:click=do_pipeline_stop
-                    disabled=move || busy.get()
-                    title="POST /api/fleet/{key}/stop-pipeline (409 时询问确认)"
-                >
-                    "⏹ 一键停止"
-                </button>
                 <button
                     class="secondary"
                     data-testid="edit-in-map"
@@ -1803,25 +1771,7 @@ fn SessionCard(
             <div class="subcard" data-testid="settings-panel">
                 <div class="row">
                     <strong>"运行参数"</strong>
-                    <span class="muted small">"配速 / 波动 / 循环；播放中自动暂停续跑"</span>
-                </div>
-                <div class="row">
-                    <label>
-                        "配速 (分:秒/km) "
-                        <input
-                            type="text"
-                            placeholder="5:30"
-                            data-testid="settings-pace"
-                            bind:value=(pace, set_pace)
-                        />
-                    </label>
-                    <span class="muted small">
-                        {move || {
-                            parse_pace(&pace.get())
-                                .map(|seconds| format!("≈ {:.2} km/h", 3600.0 / seconds))
-                                .unwrap_or_else(|| "格式: 5:30".to_owned())
-                        }}
-                    </span>
+                    <span class="muted small">"波动 / 间隔 / 种子；配速在上方快捷行"</span>
                 </div>
                 <div class="row">
                     <label>
@@ -1862,16 +1812,6 @@ fn SessionCard(
                         <span class="muted small">"播放中应用会自动暂停并立即续跑"</span>
                     </Show>
                 </div>
-            </div>
-
-            <div class="row">
-                <label>
-                    "手动步频 "
-                    <input type="text" placeholder="120" bind:value=(cadence, set_cadence) />
-                </label>
-                <button class="secondary" on:click=do_cadence disabled=move || busy.get()>
-                    "应用步频"
-                </button>
             </div>
 
             <CadenceCalculator
@@ -2048,21 +1988,23 @@ fn MapPanel(
     // 编辑/只读模式由 App 共享信号驱动 (会话卡「在地图中编辑」也会置位)。
     Effect::new(move |_| map_set_mode(editing.get()));
 
-    // 选中会话/未绑定草稿切换 — 只跟踪 selected_key; fleet 用 untracked,
+    // 选中会话/未绑定草稿切换 — 跟踪 selected_key 与 editing; fleet 用 untracked,
     // 否则 2s 轮询会用服务端路线覆盖正在编辑的草稿。
+    // 只读模式: 优先显示会话路线 (草稿只在编辑/无会话时作为底稿,
+    // 避免历史空草稿把 97 点会话路线盖成 0 点)。
     Effect::new(move |_| {
         let key = selected_key.get();
+        let editing = editing.get();
         let session_route = fleet.with_untracked(|data| {
             key.as_ref()
                 .and_then(|key| find_session(data, key))
                 .and_then(|session| session.status.route.clone())
         });
         let draft_key = key.clone().unwrap_or_else(|| UNBOUND_DRAFT_KEY.to_owned());
-        let (next_points, next_name) = match read_draft(&draft_key) {
-            Some((draft_points, draft_name)) => (draft_points, draft_name),
-            None => session_route
-                .map(|route| (route.points, route.name))
-                .unwrap_or_default(),
+        let draft = read_draft(&draft_key);
+        let (next_points, next_name) = match session_route {
+            Some(route) if !editing => (route.points, route.name),
+            _ => draft.unwrap_or_default(),
         };
         loading.set(true);
         points.set(next_points);
@@ -2566,6 +2508,77 @@ fn MapPanel(
 
 // ---------- 步频计算器 (任务 C) ----------
 
+/// udid 是否为局域网地址 (IPv4:port)。
+fn is_wifi_udid(udid: &str) -> bool {
+    udid.contains(':')
+}
+
+/// USB 序列号对应登记表里的局域网地址 (若有)。
+fn serial_wifi(data: Option<&FleetData>, serial: &str) -> Option<String> {
+    data.and_then(|data| {
+        data.registry
+            .iter()
+            .find(|row| row.serial == serial && !row.wifi.is_empty())
+            .map(|row| row.wifi.clone())
+    })
+}
+
+/// 发现设备去重: 同一物理设备 (USB 序列号 ↔ WiFi 地址) 只显示一张卡,
+/// 有局域网 IPv4:port 的代表卡优先。
+fn dedupe_devices(data: Option<&FleetData>) -> Vec<DiscoveredDevice> {
+    let Some(data) = data else {
+        return Vec::new();
+    };
+    let mut chosen: std::collections::BTreeMap<String, DiscoveredDevice> =
+        std::collections::BTreeMap::new();
+    for device in &data.discovered {
+        let canonical = if is_wifi_udid(&device.udid) {
+            format!("ip:{}", device.udid)
+        } else if let Some(wifi) = serial_wifi(Some(data), &device.udid) {
+            format!("ip:{wifi}")
+        } else {
+            format!("serial:{}", device.udid)
+        };
+        let entry = chosen.entry(canonical).or_insert_with(|| device.clone());
+        // 同一物理设备: 局域网地址代表卡优先。
+        if !is_wifi_udid(&entry.udid) && is_wifi_udid(&device.udid) {
+            *entry = device.clone();
+        }
+    }
+    chosen.into_values().collect()
+}
+
+/// 无线调试服务去重: 同地址只留一条 (connect > legacy > 其它);
+/// 已出现在设备列表的 connect 服务不再重复展示, 配对服务始终保留。
+fn dedupe_wifi(data: Option<&FleetData>) -> Vec<WifiService> {
+    let Some(data) = data else {
+        return Vec::new();
+    };
+    let device_ips: Vec<String> = data
+        .discovered
+        .iter()
+        .filter(|device| is_wifi_udid(&device.udid))
+        .map(|device| device.udid.clone())
+        .collect();
+    let rank = |kind: &str| if kind == "connect" { 0 } else { 1 };
+    let mut out: Vec<WifiService> = Vec::new();
+    for service in &data.wifi {
+        if service.kind != "pairing" {
+            if device_ips.contains(&service.address) {
+                continue;
+            }
+            if let Some(existing) = out.iter_mut().find(|s| s.address == service.address) {
+                if rank(&service.kind) < rank(&existing.kind) {
+                    *existing = service.clone();
+                }
+                continue;
+            }
+        }
+        out.push(service.clone());
+    }
+    out
+}
+
 fn stored_height() -> String {
     web_sys::window()
         .and_then(|window| window.local_storage().ok().flatten())
@@ -2648,6 +2661,8 @@ fn CadenceCalculator(
     let (speed, set_speed) = signal(format!("{initial_speed:.2}"));
     let (lateral, set_lateral) = signal("1.5".to_owned());
     let (height, set_height) = signal(stored_height());
+    // 手动步频覆盖: 填了就用它, 否则用计算器结果 (合并原"手动步频"行)。
+    let (manual, set_manual) = signal(String::new());
     let busy = RwSignal::new(false);
     let calc_error = RwSignal::new(None::<String>);
     let apply_note = RwSignal::new(None::<String>);
@@ -2674,25 +2689,38 @@ fn CadenceCalculator(
     });
 
     let do_apply = move |_| {
-        let Some((cadence, _)) = calc.get_untracked() else {
-            calc_error.set(Some("请输入有效的速度/横摆/身高".to_owned()));
+        let manual_text = manual.get_untracked().trim().to_owned();
+        store_height(&height.get_untracked());
+        // 手动值优先 (整数/小数), 否则用计算器结果。
+        let cadence_body = if let Ok(value) = manual_text.parse::<i64>() {
+            Some(json!({"cadence": value}).to_string())
+        } else if let Ok(value) = manual_text.parse::<f64>() {
+            Some(json!({"cadence": value}).to_string())
+        } else if let Some((cadence, _)) = calc.get_untracked() {
+            Some(json!({"cadence": cadence}).to_string())
+        } else {
+            None
+        };
+        let Some(body) = cadence_body else {
+            calc_error.set(Some("步频需为数字，或填写有效的速度/横摆/身高".to_owned()));
             return;
         };
-        store_height(&height.get_untracked());
+        let display = if manual_text.is_empty() {
+            calc.get_untracked()
+                .map(|(cadence, _)| cadence.to_string())
+                .unwrap_or_default()
+        } else {
+            manual_text
+        };
         let key = key_sv.get_value();
         busy.set(true);
         calc_error.set(None);
         apply_note.set(None);
         spawn_local(async move {
-            match post_value(
-                &format!("/api/fleet/{key}/step-cadence"),
-                json!({"cadence": cadence}).to_string(),
-            )
-            .await
-            {
+            match post_value(&format!("/api/fleet/{key}/step-cadence"), body).await {
                 Ok(_) => {
                     busy.set(false);
-                    apply_note.set(Some(format!("已应用步频 {cadence} 步/分")));
+                    apply_note.set(Some(format!("已应用步频 {display} 步/分")));
                     refresh_fleet(fleet, fleet_error);
                 }
                 Err(e) => {
@@ -2705,7 +2733,7 @@ fn CadenceCalculator(
 
     view! {
         <div class="subcard">
-            <p class="muted small">"步频计算器"</p>
+            <p class="muted small">"步频 (计算器估算，或直接填手动值)"</p>
             <div class="calc-row">
                 <label>
                     "速度 km/h "
@@ -2726,10 +2754,18 @@ fn CadenceCalculator(
                 </label>
             </div>
             <div class="calc-row">
+                <label>
+                    "手动步频 "
+                    <input
+                        type="text"
+                        placeholder="留空用计算值"
+                        bind:value=(manual, set_manual)
+                    />
+                </label>
                 <span class="calc-result">
                     {move || match calc.get() {
                         Some((cadence, stride)) => {
-                            format!("步频 {cadence} 步/分 · 步幅 {stride:.2} m")
+                            format!("计算值 {cadence} 步/分 · 步幅 {stride:.2} m")
                         }
                         None => "—".to_owned(),
                     }}
@@ -2737,9 +2773,9 @@ fn CadenceCalculator(
                 <button
                     class="secondary"
                     on:click=do_apply
-                    disabled=move || busy.get() || calc.get().is_none()
+                    disabled=move || busy.get()
                 >
-                    "应用"
+                    "应用步频"
                 </button>
                 <Show when=move || busy.get()>
                     <span class="muted small">"写入中…"</span>
@@ -3113,16 +3149,22 @@ fn WifiCard(
     let (code, set_code) = signal(String::new());
     let busy = RwSignal::new(false);
     let card_error = RwSignal::new(None::<String>);
+    let card_note = RwSignal::new(None::<String>);
 
     let do_connect = move |_| {
         let body = json!({"platform": "android", "address": addr_sv.get_value()}).to_string();
         busy.set(true);
         card_error.set(None);
+        card_note.set(None);
         spawn_local(async move {
             let result = post_value("/api/fleet/connect", body).await;
             busy.set(false);
             match result {
-                Ok(_) => refresh_fleet(fleet, fleet_error),
+                Ok(_) => {
+                    card_error.set(None);
+                    card_note.set(Some("已连接 ✓ — 会话已创建".to_owned()));
+                    refresh_fleet(fleet, fleet_error);
+                }
                 Err(e) => card_error.set(Some(e)),
             }
         });
@@ -3133,12 +3175,14 @@ fn WifiCard(
             json!({"address": addr_sv.get_value(), "code": code.get_untracked()}).to_string();
         busy.set(true);
         card_error.set(None);
+        card_note.set(None);
         spawn_local(async move {
             let result = post_value("/api/fleet/pair", body).await;
             busy.set(false);
             match result {
                 Ok(_) => {
                     card_error.set(None);
+                    card_note.set(Some("配对成功 ✓ — 现在可点击连接".to_owned()));
                     refresh_fleet(fleet, fleet_error);
                 }
                 Err(e) => card_error.set(Some(e)),
@@ -3168,6 +3212,9 @@ fn WifiCard(
                     <button on:click=do_connect disabled=move || busy.get()>"连接"</button>
                 </div>
             </Show>
+            <Show when=move || card_note.get().is_some()>
+                <p class="note-ok">{move || card_note.get().unwrap_or_default()}</p>
+            </Show>
             <Show when=move || card_error.get().is_some()>
                 <p class="err">{move || card_error.get().unwrap_or_default()}</p>
             </Show>
@@ -3182,6 +3229,8 @@ fn DeviceCard(
     fleet_error: RwSignal<Option<String>>,
 ) -> impl IntoView {
     let udid = device.udid;
+    // StoredValue 是 Copy — 供 Show 闭包按值捕获 (与 udid 原始值比较用)。
+    let udid_sv = StoredValue::new(udid.clone());
     let platform = if device.platform.is_empty() {
         "android".to_owned()
     } else {
@@ -3190,10 +3239,25 @@ fn DeviceCard(
     let kind = device.kind;
 
     let device_error = RwSignal::new(None::<String>);
+    let device_note = RwSignal::new(None::<String>);
     let steps = RwSignal::new(Vec::<StepInfo>::new());
     let manual = RwSignal::new(Vec::<String>::new());
     let done = RwSignal::new(false);
     let busy = RwSignal::new(false);
+
+    // 显示名: 局域网 IPv4:port 优先; USB 序列号从登记表 wifi 列补全。
+    let display = Signal::derive({
+        let udid = udid.clone();
+        move || {
+            fleet.with(|data| {
+                if is_wifi_udid(&udid) {
+                    udid.clone()
+                } else {
+                    serial_wifi(data.as_ref(), &udid).unwrap_or_else(|| udid.clone())
+                }
+            })
+        }
+    });
 
     let do_connect = {
         let udid = udid.clone();
@@ -3202,12 +3266,14 @@ fn DeviceCard(
             let body = connect_body(&platform, &udid);
             busy.set(true);
             device_error.set(None);
+            device_note.set(None);
             spawn_local(async move {
                 let result = post_value("/api/fleet/connect", body).await;
                 busy.set(false);
                 match result {
                     Ok(_) => {
                         device_error.set(None);
+                        device_note.set(Some("已连接 ✓ — 会话已创建".to_owned()));
                         refresh_fleet(fleet, fleet_error);
                     }
                     Err(e) => device_error.set(Some(e)),
@@ -3222,6 +3288,7 @@ fn DeviceCard(
             let body = json!({"serial": udid.clone()}).to_string();
             busy.set(true);
             device_error.set(None);
+            device_note.set(None);
             steps.set(Vec::new());
             manual.set(Vec::new());
             done.set(false);
@@ -3231,7 +3298,10 @@ fn DeviceCard(
                 match result {
                     Ok(v) => {
                         match serde_json::from_value::<OnboardResult>(v) {
-                            Ok(r) => steps.set(r.steps),
+                            Ok(r) => {
+                                steps.set(r.steps);
+                                device_note.set(Some("预检完成 ✓ (结果见下方步骤)".to_owned()));
+                            }
                             Err(e) => device_error.set(Some(format!("prepare 响应解析失败: {e}"))),
                         }
                         refresh_fleet(fleet, fleet_error);
@@ -3248,6 +3318,7 @@ fn DeviceCard(
             let body = json!({"serial": udid.clone()}).to_string();
             busy.set(true);
             device_error.set(None);
+            device_note.set(None);
             steps.set(Vec::new());
             manual.set(Vec::new());
             done.set(false);
@@ -3261,6 +3332,11 @@ fn DeviceCard(
                                 steps.set(r.steps);
                                 manual.set(r.manual.unwrap_or_default());
                                 done.set(r.done);
+                                device_note.set(Some(if r.done {
+                                    "接入完成 ✓".to_owned()
+                                } else {
+                                    "接入完成，需按下方提示手动处理".to_owned()
+                                }));
                             }
                             Err(e) => device_error.set(Some(format!("onboard 响应解析失败: {e}"))),
                         }
@@ -3275,8 +3351,11 @@ fn DeviceCard(
     view! {
         <article class="card">
             <div class="card-head">
-                <code class="mono">{udid.clone()}</code>
+                <code class="mono">{move || display.get()}</code>
                 <span class="badge">{kind.clone()}</span>
+                <Show when=move || display.get() != udid_sv.get_value()>
+                    <span class="muted mono small">{udid_sv.get_value()}</span>
+                </Show>
                 <span class="muted">"platform: " {platform.clone()}</span>
             </div>
 
@@ -3292,6 +3371,10 @@ fn DeviceCard(
                     <span class="muted small">"处理中…"</span>
                 </Show>
             </div>
+
+            <Show when=move || device_note.get().is_some()>
+                <p class="note-ok">{move || device_note.get().unwrap_or_default()}</p>
+            </Show>
 
             <Show when=move || !steps.get().is_empty() || done.get()>
                 <ul class="steps">
