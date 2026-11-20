@@ -139,9 +139,3 @@ reference/          # paceghost 原始快照 (只读, 不参与构建)
 - [docs/design/DESIGN.md](docs/design/DESIGN.md) — Ember 设计语言（token/组件规则）
 - [docs/M1-ACCEPTANCE.md](docs/M1-ACCEPTANCE.md) · [M2](docs/M2-ACCEPTANCE.md) · [M3](docs/M3-ACCEPTANCE.md)
 - [docs/background/](docs/background/) — paceghost 架构/协议/坑位沉淀
-
-## 🙏 致谢
-
-- [paceghost](../paceghost) — 原型工具链，行为基准与协议来源
-- [VoltAgent/awesome-design-md](https://github.com/VoltAgent/awesome-design-md) — 布局结构参考（MIT）
-- OpenStreetMap — 地图瓦片；[Leaflet](https://leafletjs.com) — 地图件
