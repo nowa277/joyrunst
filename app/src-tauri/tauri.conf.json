@@ -16,7 +16,11 @@
         "label": "main",
         "title": "runst",
         "width": 1100,
-        "height": 760
+        "height": 760,
+        "minWidth": 980,
+        "minHeight": 640,
+        "backgroundColor": "#010102",
+        "theme": "Dark"
       }
     ],
     "security": {

@@ -2,23 +2,23 @@
 
 把 [paceghost](../paceghost) 校园跑自动化工具链 (Route Studio + WebUI + 脚本) 用 Rust 重写。
 
-## 当前阶段: M3 验收通过 (2026-11-20) →
+## 当前阶段: M4 Wave 1 验收通过 (UI + 地图, 2026-11-20)
 
 大方向已拍板, 权威记录见 `docs/background/decisions-open.md` 附录 B:
 
 - 🦀 **统一 Rust** — 内核/GUI 全 Rust; 实在瓶颈保留原语言 (Kotlin LSPatch 模块 / Leaflet 地图件)
 - 🖥️ **GUI = Tauri 2 桌面应用** (Rust 内核 + 系统 WebView, 前端 Leptos + Leaflet)
-- 🎯 **功能全覆盖优先** — M1→M3 对等迁移 paceghost 全部能力; UI 美化与扩展延后 (M4)
+- 🎨 **Linear 主题** — `docs/design/DESIGN.md`; 地图为一级常驻面板
 
 已完成:
 
-- ✅ 背景同步 `docs/background/` (架构/协议/坑清单/决策)
-- ✅ 原代码快照 `reference/` (只读, 不参与构建, .gitignore 排除)
+- ✅ 背景同步 / `reference/` 快照
 - ✅ **M1** Rust 内核单设备链路 + 最小 GUI (真机 DoD 通过)
 - ✅ **M2** 多设备 Fleet/预置/守卫/看门狗 + 接入状态机 + WiFi 无线调试 (双机 DoD 通过)
-- ✅ **M3** 全功能 GUI + 脚本退役 — 华为真机 API/流水线 20 项 + GUI 13 项全过,
-  验收记录 `docs/M3-ACCEPTANCE.md`; 日常操作零 bash 已达成
-- ⏭️ **M4** (延后) UI 美化 + cron/额度/历史等扩展
+- ✅ **M3** 全功能 GUI + 脚本退役 (华为 API 20 项 + GUI 13 项全过)
+- ✅ **M4 Wave 1** Linear 深色主题 + 地图常驻 (无会话可编辑草稿; 深色 OSM 瓦片);
+  GUI 16 项 15 PASS/1 SKIP, Tauri 截图确认 — 见 `docs/M4-ACCEPTANCE.md`
+- ⏭️ **M4 Wave 2** (待排): cron 定时、日额度、跑步历史、账号管理评估
 
 ## 目录约定
 

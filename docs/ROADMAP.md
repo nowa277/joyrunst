@@ -131,6 +131,10 @@ registry 编辑/设备日志/人脸/步频) 全部能力; WebUI API 等价; scri
 
 ## M4 — UI 美化 + 地图一级可见 + 功能扩展
 
+> **状态 (2026-11-20)**: Wave 1 ✅ — Linear 主题 UI + 地图一级常驻完成并验收
+> (GUI 16 项 15 PASS/1 SKIP, Tauri 截图确认；记录见 `docs/M4-ACCEPTANCE.md`)。
+> 功能扩展 (cron/日额度/历史/账号) 为 Wave 2, 按用户节奏启动。
+
 **设计基准 (2026-11-20 用户拍板)**: `docs/design/DESIGN.md` — **Linear 主题**
 (改编自 VoltAgent/awesome-design-md 的 linear.app DESIGN.md, MIT): 近黑画布/四级表面/
 发丝线/单一薰衣草蓝 `#5e6ad2`/Inter 排版/4px 网格。替换 M1-M3 的朴素默认样式,

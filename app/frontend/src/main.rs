@@ -646,10 +646,16 @@ fn map_set_view(lat: f64, lng: f64, zoom: f64) {
     );
 }
 
-fn map_destroy() {
-    let _ = map_call("destroy", &[]);
+fn map_set_mode(editing: bool) {
+    let _ = map_call(
+        "setMode",
+        &[JsValue::from_str(if editing { "edit" } else { "view" })],
+    );
 }
 
+fn map_clear_playback() {
+    let _ = map_call("clearPlayback", &[]);
+}
 fn snapshot_route(points: RwSignal<Vec<PointData>>, history: RwSignal<Vec<Vec<PointData>>>) {
     let current = points.get_untracked();
     history.update(|stack| {
@@ -661,19 +667,16 @@ fn snapshot_route(points: RwSignal<Vec<PointData>>, history: RwSignal<Vec<Vec<Po
 }
 
 /// 等待容器挂载后调用 RunstMap.init; 回调通过 Closure::into_js_value 交给 JS
-/// (泄漏到页面生命周期, 由 map.js destroy 停止调用)。最多重试 120 帧。
+/// (泄漏到页面生命周期, 地图常驻页面, init 只发生一次)。最多重试 120 帧。
 fn init_map_when_ready(
     div_id: String,
     points: RwSignal<Vec<PointData>>,
     history: RwSignal<Vec<Vec<PointData>>>,
     map_error: RwSignal<Option<String>>,
-    open: RwSignal<bool>,
-    current: Option<PointData>,
+    tile_note: RwSignal<Option<String>>,
+    online: RwSignal<bool>,
     attempt: u32,
 ) {
-    if !open.get_untracked() {
-        return;
-    }
     let Some(window) = web_sys::window() else {
         map_error.set(Some("无 window, 无法初始化地图".to_owned()));
         return;
@@ -684,10 +687,9 @@ fn init_map_when_ready(
     };
     if document.get_element_by_id(&div_id).is_none() {
         if attempt >= 120 {
-            map_error.set(Some("地图容器未挂载, 请收起后重试".to_owned()));
+            map_error.set(Some("地图容器未挂载, 请刷新页面重试".to_owned()));
             return;
         }
-        // 条件渲染刚插入 DOM, 下一帧重试。
         let retry_id = div_id.clone();
         let callback = Closure::once_into_js(move || {
             init_map_when_ready(
@@ -695,8 +697,8 @@ fn init_map_when_ready(
                 points,
                 history,
                 map_error,
-                open,
-                current,
+                tile_note,
+                online,
                 attempt + 1,
             );
         });
@@ -752,11 +754,40 @@ fn init_map_when_ready(
     })
     .into_js_value();
 
+    let tile_error = Closure::<dyn Fn(String)>::new(move |message: String| {
+        if message.is_empty() {
+            tile_note.set(None);
+        } else {
+            tile_note.set(Some(message));
+        }
+    })
+    .into_js_value();
+
+    let tile_fallback = Closure::<dyn Fn(String)>::new(move |_theme: String| {
+        tile_note.set(Some("深色底图不可用, 已回退浅色 OSM".to_owned()));
+    })
+    .into_js_value();
+
+    let connectivity = Closure::<dyn Fn(bool)>::new(move |is_online: bool| {
+        online.set(is_online);
+    })
+    .into_js_value();
+
+    let callbacks = js_sys::Object::new();
+    for (name, value) in [
+        ("onClick", &click),
+        ("onDragEnd", &drag),
+        ("onRightClick", &right),
+        ("onTileError", &tile_error),
+        ("onTileFallback", &tile_fallback),
+        ("onConnectivity", &connectivity),
+    ] {
+        let _ = js_sys::Reflect::set(&callbacks, &JsValue::from_str(name), value);
+    }
+
     let args = js_sys::Array::new();
     args.push(&JsValue::from_str(&div_id));
-    args.push(&click);
-    args.push(&drag);
-    args.push(&right);
+    args.push(&callbacks);
 
     match map_function("init") {
         Ok((api, init)) => match init.apply(&api, &args) {
@@ -765,11 +796,8 @@ fn init_map_when_ready(
             }
             Ok(_) => {
                 map_error.set(None);
-                // 打开编辑器/恢复草稿时缩放到整条路线; 之后的编辑动作不打断视角。
+                // 首屏/会话切换缩放到整条路线; 之后的编辑动作不打断视角。
                 let _ = map_set_route_fit(&points.get_untracked());
-                if let Some(point) = current {
-                    map_set_playback(point.lat, point.lng);
-                }
             }
             Err(e) => map_error.set(Some(format!("初始化地图失败: {e:?} (Leaflet 是否已加载?)"))),
         },
@@ -797,6 +825,32 @@ fn App() -> impl IntoView {
         move || refresh_fleet(fleet, fleet_error),
         Duration::from_secs(2),
     );
+
+    // 当前选中会话 (地图/详情共用)。active 只作初始默认值, 会话消失时回退。
+    let selected_key = RwSignal::new(None::<String>);
+    Effect::new(move |_| {
+        let keys: Vec<String> = fleet.with(|f| {
+            f.as_ref()
+                .map(|f| f.sessions.iter().map(|s| s.key.clone()).collect())
+                .unwrap_or_default()
+        });
+        if selected_key
+            .get_untracked()
+            .as_ref()
+            .is_some_and(|key| keys.iter().any(|candidate| candidate == key))
+        {
+            return;
+        }
+        let active = fleet.with(|f| f.as_ref().and_then(|f| f.active.clone()));
+        let next = active
+            .filter(|key| keys.iter().any(|candidate| candidate == key))
+            .or_else(|| keys.first().cloned());
+        selected_key.set(next);
+    });
+
+    let registry_open = RwSignal::new(false);
+    // 地图编辑模式 — 地图工具条与会话卡「在地图中编辑」共享。
+    let map_editing = RwSignal::new(false);
 
     let active_text = Signal::derive(move || {
         fleet.with(|f| {
@@ -834,93 +888,227 @@ fn App() -> impl IntoView {
     });
 
     view! {
-        <main>
+        <main class="app-shell">
             <Title text="runst — fleet 控制台" />
 
             <header class="topbar">
-                <h1>"runst" <span class="sub">"fleet"</span></h1>
-                <span class="state-badge" class:playing=move || active_present.get()>
-                    "active: " {move || active_text.get()}
-                </span>
-                <span class="muted">"会话 " {move || session_count.get()} " · 每 2s 刷新"</span>
+                <div class="brand">
+                    <span class="brand-mark">"runst"</span>
+                    <span class="sub">"fleet"</span>
+                </div>
+                <div class="topbar-status">
+                    <span class="status-dot" class:online=move || active_present.get()></span>
+                    <span class="muted">"active: " {move || active_text.get()}</span>
+                    <span class="muted small">
+                        {move || format!("{} 会话 · 每 2s 刷新", session_count.get())}
+                    </span>
+                </div>
+                <div class="topbar-actions">
+                    <button
+                        class="secondary"
+                        data-testid="open-registry"
+                        on:click=move |_| registry_open.set(true)
+                    >
+                        "登记表"
+                    </button>
+                </div>
             </header>
 
             <Show when=move || fleet_error.get().is_some()>
-                <p class="banner err">
+                <p class="banner err" data-testid="fleet-error">
                     "后端不可达: " {move || fleet_error.get().unwrap_or_default()}
                     " — 保留上次数据, 每 2s 重试"
                 </p>
             </Show>
             <Show when=move || fleet.get().is_none() && fleet_error.get().is_none()>
-                <p class="muted">"加载 fleet…"</p>
+                <p class="muted" data-testid="loading">"加载 fleet…"</p>
             </Show>
 
-            <section>
-                <h2>"会话 (" {move || session_count.get()} ")"</h2>
-                <Show when=move || session_count.get() == 0>
-                    <p class="muted">"无会话 — 在下方发现设备处连接"</p>
-                </Show>
-                <div class="cards">
-                    <For
-                        each=session_keys
-                        key=|k| k.clone()
-                        children=move |k| view! {
-                            <SessionCard session_key=k fleet=fleet fleet_error=fleet_error />
-                        }
-                    />
-                </div>
-            </section>
+            <div class="workspace">
+                <aside class="rail">
+                    <section class="rail-section">
+                        <div class="rail-head">
+                            <h2>"会话 (" {move || session_count.get()} ")"</h2>
+                        </div>
+                        <Show when=move || session_count.get() == 0>
+                            <p class="muted small" data-testid="no-session">
+                                "无会话 — 在下方发现设备处连接"
+                            </p>
+                        </Show>
+                        <div class="session-list">
+                            <For
+                                each=session_keys
+                                key=|k| k.clone()
+                                children=move |k| view! {
+                                    <SessionTile
+                                        session_key=k
+                                        fleet=fleet
+                                        selected_key=selected_key
+                                    />
+                                }
+                            />
+                        </div>
+                    </section>
 
-            <section>
-                <h2>"发现设备"</h2>
-                <Show when=move || discovered_empty.get()>
-                    <p class="muted">"未发现设备 (检查 adb 与后端发现状态)"</p>
-                </Show>
-                <div class="cards">
-                    <For
-                        each=discovered_devices
-                        key=|d| format!("{}|{}", d.platform, d.udid)
-                        children=move |d| view! {
-                            <DeviceCard device=d fleet=fleet fleet_error=fleet_error />
-                        }
-                    />
-                </div>
-            </section>
+                    <section class="rail-section">
+                        <div class="rail-head">
+                            <h2>"发现设备"</h2>
+                        </div>
+                        <Show when=move || discovered_empty.get()>
+                            <p class="muted small">"未发现设备 (检查 adb 与后端发现状态)"</p>
+                        </Show>
+                        <div class="device-list">
+                            <For
+                                each=discovered_devices
+                                key=|d| format!("{}|{}", d.platform, d.udid)
+                                children=move |d| view! {
+                                    <DeviceCard device=d fleet=fleet fleet_error=fleet_error />
+                                }
+                            />
+                        </div>
+                    </section>
 
-            <section>
-                <h2>"WiFi 无线调试"</h2>
-                <Show
-                    when=move || fleet.with(|f| f.as_ref().map(|f| !f.wifi.is_empty()).unwrap_or(false))
-                    fallback=move || view! {
-                        <p class="muted">
-                            "未发现无线调试服务 — 手机开发者选项 → 无线调试 开启后自动出现"
-                        </p>
-                    }
-                >
-                    <p class="muted">
-                        "pairing = 待配对 (输入手机屏幕上的 6 位码); connect = 已配对可直接连接"
-                    </p>
-                    <div class="cards">
-                        <For
-                            each=move || fleet.with(|f| f.as_ref().map(|f| f.wifi.clone()).unwrap_or_default())
-                            key=|w| format!("{}|{}", w.kind, w.address)
-                            children=move |w| view! {
-                                <WifiCard service=w fleet=fleet fleet_error=fleet_error />
+                    <section class="rail-section">
+                        <div class="rail-head">
+                            <h2>"WiFi 无线调试"</h2>
+                        </div>
+                        <Show
+                            when=move || fleet.with(|f| f.as_ref().map(|f| !f.wifi.is_empty()).unwrap_or(false))
+                            fallback=move || view! {
+                                <p class="muted small">
+                                    "未发现无线调试服务 — 手机开发者选项 → 无线调试 开启后自动出现"
+                                </p>
                             }
-                        />
+                        >
+                            <div class="device-list">
+                                <For
+                                    each=move || fleet.with(|f| f.as_ref().map(|f| f.wifi.clone()).unwrap_or_default())
+                                    key=|w| format!("{}|{}", w.kind, w.address)
+                                    children=move |w| view! {
+                                        <WifiCard service=w fleet=fleet fleet_error=fleet_error />
+                                    }
+                                />
+                            </div>
+                        </Show>
+                    </section>
+                </aside>
+
+                <div class="workbench">
+                    <MapPanel
+                        fleet=fleet
+                        fleet_error=fleet_error
+                        selected_key=selected_key
+                        editing=map_editing
+                    />
+
+                    {move || {
+                        selected_key
+                            .get()
+                            .map(|key| {
+                                view! {
+                                    <SessionCard
+                                        session_key=key
+                                        fleet=fleet
+                                        fleet_error=fleet_error
+                                        map_editing=map_editing
+                                    />
+                                }
+                            })
+                    }}
+                    <Show when=move || selected_key.get().is_none()>
+                        <div class="card detail-empty" data-testid="detail-empty">
+                            <p class="muted">
+                                "未选择会话 — 在左侧连接设备后选择；也可先在地图编辑路线草稿。"
+                            </p>
+                        </div>
+                    </Show>
+                </div>
+            </div>
+
+            <Show when=move || registry_open.get()>
+                <div
+                    class="modal-overlay"
+                    data-testid="registry-overlay"
+                    on:click=move |_| registry_open.set(false)
+                >
+                    <div class="modal" on:click=|ev: leptos::ev::MouseEvent| ev.stop_propagation()>
+                        <div class="modal-head">
+                            <h2>"登记设备"</h2>
+                            <button
+                                class="secondary"
+                                data-testid="close-registry"
+                                on:click=move |_| registry_open.set(false)
+                            >
+                                "关闭"
+                            </button>
+                        </div>
+                        <RegistryEditor fleet=fleet fleet_error=fleet_error />
                     </div>
-                </Show>
-            </section>
+                </div>
+            </Show>
 
-            <section>
-                <h2>"登记设备"</h2>
-                <RegistryEditor fleet=fleet fleet_error=fleet_error />
-            </section>
-
-            <footer class="muted">
+            <footer class="muted small">
                 "数据源: 127.0.0.1:8820/api/fleet · 失败判断: 顶层 error 键"
             </footer>
         </main>
+    }
+}
+
+/// 左栏会话条目 — 点击切换地图/详情。
+#[component]
+fn SessionTile(
+    session_key: String,
+    fleet: RwSignal<Option<FleetData>>,
+    selected_key: RwSignal<Option<String>>,
+) -> impl IntoView {
+    let key_for_state = session_key.clone();
+    let key_for_metrics = session_key.clone();
+    let key_for_selected = session_key.clone();
+    let key_for_click = session_key.clone();
+
+    let state = Signal::derive(move || {
+        fleet.with(|data| {
+            find_session(data, &key_for_state)
+                .map(|session| session.status.state.clone())
+                .unwrap_or_else(|| "unknown".to_owned())
+        })
+    });
+    let playing = Signal::derive(move || state.get() == "playing");
+    let paused = Signal::derive(move || state.get() == "paused");
+    let selected =
+        Signal::derive(move || selected_key.get().as_deref() == Some(key_for_selected.as_str()));
+    let metrics = Signal::derive(move || {
+        fleet.with(|data| {
+            let Some(session) = find_session(data, &key_for_metrics) else {
+                return "-".to_owned();
+            };
+            format!(
+                "{:.0} m · {}",
+                session.status.distance_m,
+                session.status.state.clone()
+            )
+        })
+    });
+
+    view! {
+        <button
+            class="session-tile"
+            class:selected=move || selected.get()
+            data-testid="session-tile"
+            data-key=session_key.clone()
+            on:click=move |_| selected_key.set(Some(key_for_click.clone()))
+        >
+            <span
+                class="status-dot"
+                class:playing=move || playing.get()
+                class:paused=move || paused.get()
+            ></span>
+            <span class="session-tile-main">
+                <span class="session-key mono">{session_key.clone()}</span>
+                <span class="muted small">{move || metrics.get()}</span>
+            </span>
+            <span class="badge" class:playing=move || playing.get()>{move || state.get()}</span>
+        </button>
     }
 }
 
@@ -931,12 +1119,12 @@ fn SessionCard(
     session_key: String,
     fleet: RwSignal<Option<FleetData>>,
     fleet_error: RwSignal<Option<String>>,
+    map_editing: RwSignal<bool>,
 ) -> impl IntoView {
     let card_error = RwSignal::new(None::<String>);
     let card_note = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let (cadence, set_cadence) = signal(String::new());
-    let route_editor_open = RwSignal::new(false);
     let pipeline_steps = RwSignal::new(Vec::<StepInfo>::new());
     let log_open = RwSignal::new(false);
     let log_busy = RwSignal::new(false);
@@ -1080,13 +1268,6 @@ fn SessionCard(
             )
         }
     };
-    let toggle_route_editor = move |_| {
-        let next = !route_editor_open.get_untracked();
-        if !next {
-            map_destroy();
-        }
-        route_editor_open.set(next);
-    };
     let toggle_log = move |_| {
         if log_open.get_untracked() {
             log_open.set(false);
@@ -1226,7 +1407,7 @@ fn SessionCard(
     };
 
     view! {
-        <article class="card">
+        <article class="card" data-testid="session-detail" data-key=session_key.clone()>
             <div class="card-head">
                 <strong class="mono">{session_key.clone()}</strong>
                 <span
@@ -1255,24 +1436,32 @@ fn SessionCard(
 
             <div class="controls">
                 <button
+                    data-testid="btn-start"
                     on:click=do_start
                     disabled=move || busy.get() || !can_start.get()
                 >
                     "开始"
                 </button>
                 <button
+                    data-testid="btn-pause"
                     on:click=do_pause
                     disabled=move || busy.get() || !is_playing.get()
                 >
                     "暂停"
                 </button>
                 <button
+                    data-testid="btn-stop"
                     on:click=do_stop
                     disabled=move || busy.get() || !connected.get()
                 >
                     "停止"
                 </button>
-                <button class="danger" on:click=do_disconnect disabled=move || busy.get()>
+                <button
+                    class="danger"
+                    data-testid="btn-disconnect"
+                    on:click=do_disconnect
+                    disabled=move || busy.get()
+                >
                     "断开"
                 </button>
                 <Show when=move || busy.get()>
@@ -1283,6 +1472,7 @@ fn SessionCard(
             <div class="controls">
                 <button
                     class="secondary"
+                    data-testid="btn-run"
                     on:click=do_pipeline_run
                     disabled=move || busy.get()
                     title="POST /api/fleet/{key}/run (409 时询问确认)"
@@ -1291,16 +1481,35 @@ fn SessionCard(
                 </button>
                 <button
                     class="danger"
+                    data-testid="btn-stop-pipeline"
                     on:click=do_pipeline_stop
                     disabled=move || busy.get()
                     title="POST /api/fleet/{key}/stop-pipeline (409 时询问确认)"
                 >
                     "⏹ 一键停止"
                 </button>
-                <button class="secondary" on:click=toggle_route_editor disabled=move || busy.get()>
-                    {move || if route_editor_open.get() { "收起路线编辑" } else { "编辑路线" }}
+                <button
+                    class="secondary"
+                    data-testid="edit-in-map"
+                    on:click=move |_| {
+                        map_editing.set(true);
+                        if let Some(element) = web_sys::window()
+                            .and_then(|window| window.document())
+                            .and_then(|document| document.get_element_by_id("runst-map-main"))
+                        {
+                            element.scroll_into_view();
+                        }
+                    }
+                    disabled=move || busy.get()
+                >
+                    "在地图中编辑"
                 </button>
-                <button class="secondary" on:click=toggle_log disabled=move || busy.get()>
+                <button
+                    class="secondary"
+                    data-testid="btn-log"
+                    on:click=toggle_log
+                    disabled=move || busy.get()
+                >
                     "查看日志"
                 </button>
             </div>
@@ -1329,21 +1538,6 @@ fn SessionCard(
                     }}
                 </ul>
             </Show>
-
-            {move || {
-                route_editor_open
-                    .get()
-                    .then(|| {
-                        view! {
-                            <RouteEditor
-                                session_key=key_sv.get_value()
-                                open=route_editor_open
-                                fleet=fleet
-                                fleet_error=fleet_error
-                            />
-                        }
-                    })
-            }}
 
             <label class="file">
                 "导入 GPX (本会话)"
@@ -1482,19 +1676,6 @@ fn save_draft(device_key: &str, points: &[PointData], name: &str) {
     }
 }
 
-fn safe_dom_id(key: &str) -> String {
-    let mut out = String::with_capacity(key.len() + 10);
-    out.push_str("runst-map-");
-    for ch in key.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-            out.push(ch);
-        } else {
-            out.push('_');
-        }
-    }
-    out
-}
-
 fn safe_filename(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for ch in name.trim().chars() {
@@ -1563,75 +1744,96 @@ fn download_text(filename: &str, mime: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 未绑定会话时的草稿键 (无会话也可先编辑/导入路线)。
+const UNBOUND_DRAFT_KEY: &str = "__unbound__";
+
 #[component]
-fn RouteEditor(
-    session_key: String,
-    open: RwSignal<bool>,
+fn MapPanel(
     fleet: RwSignal<Option<FleetData>>,
     fleet_error: RwSignal<Option<String>>,
+    selected_key: RwSignal<Option<String>>,
+    editing: RwSignal<bool>,
 ) -> impl IntoView {
-    let div_id = safe_dom_id(&session_key);
-    let session_route = fleet.with_untracked(|data| {
-        find_session(data, &session_key)
-            .and_then(|session| session.status.route.clone())
-            .unwrap_or_default()
-    });
-    // 草稿优先 (RS 同款): 有效草稿恢复点/名称; 否则用会话当前路线。
-    let (initial_points, initial_name) = match read_draft(&session_key) {
-        Some((points, name)) => (points, name),
-        None => (session_route.points, session_route.name),
-    };
-    let initial_current = fleet.with_untracked(|data| {
-        find_session(data, &session_key).and_then(|session| session.status.current.clone())
-    });
-
-    let points = RwSignal::new(initial_points);
+    let div_id = "runst-map-main".to_owned();
+    let points = RwSignal::new(Vec::<PointData>::new());
     let history = RwSignal::new(Vec::<Vec<PointData>>::new());
-    let (name, set_name) = signal(initial_name);
+    let (name, set_name) = signal(String::new());
     let busy = RwSignal::new(false);
     let editor_error = RwSignal::new(None::<String>);
     let editor_note = RwSignal::new(None::<String>);
     let map_error = RwSignal::new(None::<String>);
+    let tile_note = RwSignal::new(None::<String>);
+    let online = RwSignal::new(true);
+    let loading = RwSignal::new(false);
 
-    // 初始化 Leaflet: Effect 在 DOM 挂载后运行; 未挂载时按帧重试。
+    // 常驻地图只初始化一次: DOM 挂载后运行; 容器未就绪时按帧重试。
     let init_id = div_id.clone();
-    let init_current = initial_current;
     Effect::new(move |_| {
         init_map_when_ready(
             init_id.clone(),
             points,
             history,
             map_error,
-            open,
-            init_current.clone(),
+            tile_note,
+            online,
             0,
         );
     });
 
-    // 播放位置: 每次 fleet 轮询 (2s) 后刷新红色 marker。
-    let playback_key = session_key.clone();
+    // 编辑/只读模式由 App 共享信号驱动 (会话卡「在地图中编辑」也会置位)。
+    Effect::new(move |_| map_set_mode(editing.get()));
+
+    // 选中会话/未绑定草稿切换 — 只跟踪 selected_key; fleet 用 untracked,
+    // 否则 2s 轮询会用服务端路线覆盖正在编辑的草稿。
     Effect::new(move |_| {
+        let key = selected_key.get();
+        let session_route = fleet.with_untracked(|data| {
+            key.as_ref()
+                .and_then(|key| find_session(data, key))
+                .and_then(|session| session.status.route.clone())
+        });
+        let draft_key = key.clone().unwrap_or_else(|| UNBOUND_DRAFT_KEY.to_owned());
+        let (next_points, next_name) = match read_draft(&draft_key) {
+            Some((draft_points, draft_name)) => (draft_points, draft_name),
+            None => session_route
+                .map(|route| (route.points, route.name))
+                .unwrap_or_default(),
+        };
+        loading.set(true);
+        points.set(next_points);
+        set_name.set(next_name);
+        history.set(Vec::new());
+        loading.set(false);
+        let _ = map_set_route_fit(&points.get_untracked());
+    });
+
+    // 播放位置: 每次 fleet 轮询 (2s) 后刷新红色 marker; 无 current 时清除。
+    Effect::new(move |_| {
+        let key = selected_key.get();
         let current = fleet.with(|data| {
-            find_session(data, &playback_key).and_then(|session| session.status.current.clone())
+            key.as_ref()
+                .and_then(|key| find_session(data, key))
+                .and_then(|session| session.status.current.clone())
         });
         if let Some(point) = current {
             map_set_playback(point.lat, point.lng);
+        } else {
+            map_clear_playback();
         }
     });
 
-    // 草稿自动保存: points/name 任何变化 (加点/拖拽/删除/撤销/清空/导入/改名)
-    // 都立即写入 localStorage; 存储不可用时静默。首次渲染不写 — 只有用户
-    // 实际编辑后才产生草稿 (RS `edited()` 语义), 避免空草稿遮蔽会话路线。
-    let draft_device_key = session_key.clone();
-    let draft_armed = RwSignal::new(false);
+    // 草稿自动保存: points/name 任何变化都写入当前 key (或未绑定 key);
+    // loading 期间跳过, 防止会话切换把旧点写进新 key。
     Effect::new(move |_| {
         let draft_points = points.get();
         let draft_name = name.get();
-        if !draft_armed.get_untracked() {
-            draft_armed.set(true);
+        if loading.get() {
             return;
         }
-        save_draft(&draft_device_key, &draft_points, &draft_name);
+        let draft_key = selected_key
+            .get_untracked()
+            .unwrap_or_else(|| UNBOUND_DRAFT_KEY.to_owned());
+        save_draft(&draft_key, &draft_points, &draft_name);
     });
 
     // 地点搜索: 只平移地图 (setView), 不自动加点。
@@ -1707,7 +1909,6 @@ fn RouteEditor(
         }
     };
 
-    let position_key = StoredValue::new(session_key.clone());
     let do_position = move || {
         if position_busy.get_untracked() {
             return;
@@ -1719,7 +1920,10 @@ fn RouteEditor(
             search_error.set(Some("请先搜索并选择地点".to_owned()));
             return;
         };
-        let key = position_key.get_value();
+        let Some(key) = selected_key.get_untracked() else {
+            search_error.set(Some("请先连接/选择会话".to_owned()));
+            return;
+        };
         position_busy.set(true);
         search_error.set(None);
         position_note.set(None);
@@ -1766,15 +1970,17 @@ fn RouteEditor(
         editor_note.set(None);
     };
 
-    let save_key = session_key.clone();
     let do_save = move |_| {
         let route = points.get_untracked();
         if route.len() < 2 {
             editor_error.set(Some("保存路线至少需要 2 个点".to_owned()));
             return;
         }
+        let Some(key) = selected_key.get_untracked() else {
+            editor_error.set(Some("请先连接/选择会话, 再保存路线".to_owned()));
+            return;
+        };
         let route_name = name.get_untracked();
-        let key = save_key.clone();
         busy.set(true);
         editor_error.set(None);
         editor_note.set(None);
@@ -1818,7 +2024,6 @@ fn RouteEditor(
         }
     };
 
-    let import_key = session_key.clone();
     let on_import = move |ev: leptos::ev::Event| {
         let Some(input) = ev
             .target()
@@ -1831,7 +2036,6 @@ fn RouteEditor(
         };
         input.set_value("");
         let file_name = file.name();
-        let key = import_key.clone();
         busy.set(true);
         editor_error.set(None);
         editor_note.set(None);
@@ -1841,8 +2045,9 @@ fn RouteEditor(
                     Ok(value) => value.as_string().unwrap_or_default(),
                     Err(e) => return Err(format!("读取文件失败: {e:?}")),
                 };
+                // 无状态导入: 无会话也可先解析/预览 (保存时再下发到选中会话)。
                 let value = post_value(
-                    &format!("/api/fleet/{key}/import"),
+                    "/api/import",
                     json!({"gpx": text, "name": file_name}).to_string(),
                 )
                 .await?;
@@ -1875,34 +2080,56 @@ fn RouteEditor(
     };
 
     view! {
-        <div class="subcard route-editor">
-            <div class="row">
-                <strong>"路线编辑器"</strong>
-                <span class="muted small">{move || format!("{} 点", points.get().len())}</span>
+        <section class="map-panel route-editor" data-testid="map-panel">
+            <div class="row map-toolbar">
+                <strong>"路线"</strong>
+                <span class="muted small" data-testid="route-count">
+                    {move || format!("{} 点", points.get().len())}
+                </span>
                 <span class="muted small">{move || format!("历史 {} 步", history.get().len())}</span>
                 <button
                     class="secondary"
-                    on:click=move |_| {
-                        map_destroy();
-                        open.set(false);
-                    }
+                    data-testid="map-edit"
+                    on:click=move |_| editing.update(|value| *value = !*value)
                 >
-                    "收起"
+                    {move || if editing.get() { "完成编辑" } else { "编辑路线" }}
                 </button>
+                <Show when=move || selected_key.get().is_none()>
+                    <span class="muted small">"未绑定会话"</span>
+                </Show>
             </div>
 
-            <div class="map" id=div_id.clone()></div>
+            <div class="map" id=div_id.clone() data-testid="map-canvas"></div>
 
             <Show when=move || map_error.get().is_some()>
-                <p class="err small">{move || map_error.get().unwrap_or_default()}</p>
+                <p class="err small" data-testid="map-error">
+                    {move || map_error.get().unwrap_or_default()}
+                </p>
+            </Show>
+            <Show when=move || tile_note.get().is_some()>
+                <p class="muted small" data-testid="tile-note">
+                    {move || tile_note.get().unwrap_or_default()}
+                </p>
+            </Show>
+            <Show when=move || !online.get()>
+                <p class="warn small" data-testid="offline-note">
+                    "离线 — 显示已加载路线, 底图可能缺失"
+                </p>
             </Show>
             <p class="muted small map-hint">
-                "左键点击地图加点 · 拖动圆点移动 · 右键圆点删除"
+                {move || {
+                    if editing.get() {
+                        "编辑模式: 左键点击地图加点 · 拖动圆点移动 · 右键圆点删除"
+                    } else {
+                        "只读视图 — 点击「编辑路线」后可加点/拖拽"
+                    }
+                }}
             </p>
 
             <div class="row search-row">
                 <input
                     class="search-input"
+                    data-testid="map-search"
                     type="text"
                     placeholder="搜索地点 (Enter)"
                     bind:value=(search_query, set_search_query)
@@ -1914,6 +2141,7 @@ fn RouteEditor(
                 />
                 <button
                     class="secondary"
+                    data-testid="map-search-button"
                     on:click=move |_| do_search()
                     disabled=move || search_busy.get()
                 >
@@ -1934,6 +2162,7 @@ fn RouteEditor(
                         </span>
                         <button
                             class="secondary"
+                            data-testid="map-position"
                             on:click=move |_| do_position()
                             disabled=move || position_busy.get()
                         >
@@ -1943,7 +2172,7 @@ fn RouteEditor(
                             <span class="muted small">"定位中…"</span>
                         </Show>
                     </div>
-                    <ul class="search-results">
+                    <ul class="search-results" data-testid="map-results">
                         {move || {
                             search_results
                                 .get()
@@ -1976,16 +2205,26 @@ fn RouteEditor(
             <div class="row">
                 <label>
                     "路线名 "
-                    <input type="text" placeholder="route" bind:value=(name, set_name) />
+                    <input
+                        type="text"
+                        placeholder="route"
+                        data-testid="route-name"
+                        bind:value=(name, set_name)
+                    />
                 </label>
                 <button
+                    class="primary"
+                    data-testid="map-save"
                     on:click=do_save
-                    disabled=move || busy.get() || points.get().len() < 2
+                    disabled=move || {
+                        busy.get() || points.get().len() < 2 || selected_key.get().is_none()
+                    }
                 >
                     "保存到会话"
                 </button>
                 <button
                     class="secondary"
+                    data-testid="map-undo"
                     on:click=do_undo
                     disabled=move || history.get().is_empty()
                 >
@@ -1993,6 +2232,7 @@ fn RouteEditor(
                 </button>
                 <button
                     class="secondary"
+                    data-testid="map-clear"
                     on:click=do_clear
                     disabled=move || points.get().is_empty()
                 >
@@ -2000,6 +2240,7 @@ fn RouteEditor(
                 </button>
                 <button
                     class="secondary"
+                    data-testid="map-export"
                     on:click=do_export
                     disabled=move || points.get().is_empty()
                 >
@@ -2007,7 +2248,12 @@ fn RouteEditor(
                 </button>
                 <label class="file">
                     "导入 GPX (仅载入)"
-                    <input type="file" accept=".gpx" on:change=on_import />
+                    <input
+                        data-testid="map-import"
+                        type="file"
+                        accept=".gpx"
+                        on:change=on_import
+                    />
                 </label>
             </div>
 
@@ -2015,12 +2261,21 @@ fn RouteEditor(
                 <span class="muted small">"处理中…"</span>
             </Show>
             <Show when=move || editor_error.get().is_some()>
-                <p class="err">{move || editor_error.get().unwrap_or_default()}</p>
+                <p class="err" data-testid="map-error-text">
+                    {move || editor_error.get().unwrap_or_default()}
+                </p>
+            </Show>
+            <Show when=move || selected_key.get().is_none()>
+                <p class="muted small" data-testid="unbound-hint">
+                    "未选择会话 — 当前为未绑定草稿, 保存需先连接/选择会话"
+                </p>
             </Show>
             <Show when=move || editor_note.get().is_some()>
-                <p class="note-ok">{move || editor_note.get().unwrap_or_default()}</p>
+                <p class="note-ok" data-testid="map-note">
+                    {move || editor_note.get().unwrap_or_default()}
+                </p>
             </Show>
-        </div>
+        </section>
     }
 }
 

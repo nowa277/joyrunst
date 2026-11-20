@@ -1,0 +1,17 @@
+{
+  "name": "runst-gui-tests",
+  "version": "0.1.0",
+  "private": true,
+  "description": "runst M4 GUI regression (playwright-core + system Chrome, no browser download)",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node run-all.js",
+    "test:list": "node run-all.js --list",
+    "smoke:tauri": "bash tauri-smoke.sh"
+  },
+  "dependencies": {
+    "playwright-core": "^1.65.1"
+  }
+}

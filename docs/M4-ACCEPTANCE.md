@@ -1,0 +1,72 @@
+# M4 验收 — Linear 主题 UI + 地图一级常驻
+
+> 状态: 🚧 实施中 (2026-11-20)。设计基准: `docs/design/DESIGN.md`。
+> 本轮范围: UI 重构 + 地图常驻（cron/额度/历史/账号留到下一轮）。
+
+## 1. 范围与判据
+
+| 项 | 判据 |
+|---|---|
+| 地图一级可见 | 打开应用 3s 内 `.leaflet-container` 存在；**无会话也有地图**（未绑定草稿可编辑/导入，保存/定位禁用） |
+| 会话驱动 | 左栏选择会话 → 地图显示该会话路线 + 播放点；切换会话无旧点/旧播放点残留 |
+| 编辑交互 | 点击「编辑路线」后可加点/拖拽/右键删/撤销/清空；只读模式点击不加点 |
+| 草稿 | 无会话 `runst-draft-v1:__unbound__`；有会话 `runst-draft-v1:<key>`；reload 恢复；切换会话不串写 |
+| GPX | 导入（任意状态，走无状态 `/api/import`）；导出 8 位小数、单 `.gpx` 后缀 |
+| 深色瓦片 | OSM + 反色滤镜深色化（CARTO 需 API key，弃用）；瓦片失败提示；断网显示 `offline-note` 不崩 |
+| 视觉 | Linear token：近黑画布/四级表面/发丝线/单一薰衣草蓝/Inter 字体栈；无渐变/发光/白底页面 |
+| 布局 | 顶栏 56px + 左 rail 300px + 地图 + 会话详情；≥980px 分栏，<980px 上下；地图 ≥45vh |
+| 回归 | `tests/gui` 全套 13+3 项 PASS（连接/编辑/草稿/保存/GPX/搜索/开跑/停止/日志/步频/登记表/负例 + 无会话/切换/离线） |
+| 真机 | 华为连接后地图可见、保存路线、一键开跑/停止、feed 0→1→0 |
+
+## 2. 无设备门禁
+
+```bash
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace                     # 预期 157 全绿 (后端未改)
+cd app/frontend && cargo check && trunk build
+cd tests/gui && npm install && npm test    # 需 app:8820 + trunk serve:1420 + 华为在线
+```
+
+## 3. 视觉/布局检查
+
+- [x] 1100×760 与 1280×900 首屏：地图可见、左 rail 与详情不溢出、主按钮一级可达
+- [x] 无会话空状态：地图 + 未绑定草稿提示；保存按钮 disabled
+- [x] 深色主题：卡片/表格/输入/日志/Leaflet 控件无浅色白条
+- [x] 断网/瓦片失败：回退提示/离线提示，页面不崩、已加载路线仍可见
+- [x] Tauri 窗口截图（重建 `target/debug/app`）：地图/主题正常，无白屏/无资源 404
+
+> 视觉取证: `/tmp/m4gui-test/main-1100.png`、`main-1280.png`、`smoke-map.png`、
+> `tauri-window.png`。CARTO dark_all 现要求 API key（无 key 带水印），已改为
+> OSM + CSS 反色滤镜深色化（无密钥），浅色回退 = 去掉滤镜。
+
+## 4. 功能回归 (tests/gui)
+
+运行结果: **15 PASS / 0 FAIL / 1 SKIP**（`/tmp/m4gui-test/results.json`）。
+SKIP = 会话切换（当前只有一台华为；播放点清理已在停止用例验证）。
+
+| # | 用例 | 结果 | 备注 |
+|---|---|---|---|
+| 1 | 加载/无会话地图/0 console error | ✅ | 地图 1.5s 可见；mapCanvas/leaflet/noSession/device/registry |
+| 2 | 连接会话 | ✅ | ready, mode=settings, registry 同步 |
+| 3 | 地图编辑（加点/拖拽/撤销/清空） | ✅ | 只读点击 0 点；编辑 3 点；拖拽；操作级 undo 3→2；清空 0 |
+| 4 | 草稿 reload 恢复 | ✅ | 3 点恢复；清空 reload 0 |
+| 5 | 保存到会话 | ✅ | 3 点逐点一致 |
+| 6 | GPX 导入/导出 8 位小数 | ✅ | 8 trkpt；lat/lon 8 位；单 `.gpx` |
+| 7 | 地点搜索/定位 | ✅ | 4 条；平移；current 与目标完全一致 |
+| 8 | 一键开跑 14 步 | ✅ | steps 全 ✔；playing |
+| 9 | 一键停止 confirm | ✅ | dialog 文案正确；5 步全 ✔；sessions 空；UI 播放点 0；设备 feed=0/jrpos=null（REA 手工核对，探针 SKIP） |
+| 10 | 设备日志 | ✅ | 40 行 |
+| 11 | 步频计算器/手动应用 | ✅ | 131/1.70m；150↔131 与 registry 同步 |
+| 12 | 登记表编辑 | ✅ | 12.34→13.33；alias span 定位 |
+| 13 | 异常呈现 | ✅ | RS 锁定文案；空搜索提示 |
+| 14 | 无会话未绑定编辑/导入 | ✅ | 加点/导入 8 点；保存 disabled；提示正确 |
+| 15 | 会话切换路线/播放点 | SKIP | 仅 1 台会话 |
+| 16 | 离线/瓦片回退 | ✅ | offline-note；路线保留；0 pageerror |
+
+## 5. 真机记录
+
+| 项 | 设备 | 结果 | 备注 |
+|---|---|---|---|
+| 连接 + 地图路线 + 保存 + 一键开跑/停止 | 华为 MKB4C20611016287 | ✅ | 套件通过；停止后 feed=0/jrpos=null（REA 核对）；cadence 131 |
+
+> 不造假绿；失败项保留原始输出与截图。
