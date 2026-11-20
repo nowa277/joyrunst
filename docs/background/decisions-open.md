@@ -222,4 +222,5 @@ D13 (安全) ──▶ 随 M1 默认
 | 2026-11-19 | 总方向 (涵盖 D1/D3/D5/D11/D12) | 统一 Rust; GUI 最终形态; 功能全覆盖优先, 美化/扩展延后 (M4); Kotlin LSPatch 模块保留 | 用户原话: "可以用rust编写的统一用rust,实在是瓶颈就保留原语言;先保证功能全覆盖,后续再扩展以及做ui的美化" |
 | 2026-11-19 | D5 GUI 形态 | **Tauri 2 桌面应用** (Rust 内核 + 系统 WebView, 前端 Leptos + Leaflet JS; 内核与浏览器方案完全相同) | 用户在 浏览器GUI优先 / Tauri2 / egui 三选一中选定; Leaflet 为唯一非 Rust 前端件 |
 | 2026-11-19 | 子代理并行授权 | 允许自由调度 GLM-5.3-Flash 子代理并行开发 | 用户指令; M1 起按 crate 并行分派 |
+| 2026-11-20 | M4 UI 设计基准 | **Linear 主题** (`docs/design/DESIGN.md`, 改编自 awesome-design-md/linear.app, MIT); 地图为一级常驻面板 | 用户: "UI 的设计和组件可以参考 awesome-design-md" + "选择一个你认为最适合参考主题"; 并指出当前 UI 看不到地图渲染 → M4 地图从「编辑路线」提升为首屏可见 |
 | | | | |
