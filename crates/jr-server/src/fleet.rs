@@ -64,7 +64,9 @@ pub(crate) async fn get_fleet(State(state): State<Arc<AppState>>) -> Response {
             .devices()
             .iter()
             .map(|info| {
-                let serial = discovery.serial_of(&info.serial);
+                // 暴露登记表视角的物理序列号 (getprop → mDNS 反查),
+                // 前端据此把 IP/mDNS/USB 条目合并成同一台设备。
+                let serial = discovery.registry_serial_of(&info.serial);
                 serde_json::to_value(DeviceDto::new(info).with_serial(serial))
                     .unwrap_or(Value::Null)
             })
@@ -339,15 +341,22 @@ pub(crate) async fn post_fleet_face(
         )
         .into_response();
     }
-    let serial = handle.status().udid.unwrap_or(key);
+    let serial = handle.status().udid.unwrap_or(key.clone());
     match push_face(&state.adb, &serial, &face_path).await {
         Ok(detail) => {
             // WebUI main.py:134: 推送成功后登记表 face 指向落盘源图。
+            // 无线会话 udid 是 IP:port — 用发现层解析出的物理序列号匹配登记行
+            // (行不存在则新建, 否则守卫/下次接入找不到人脸)。
+            let physical = physical_serial(&state, &serial);
             let face_text = face_path.display().to_string();
-            let alias = update_registry_entry(&state, &serial, |entry| {
-                entry.face.clone_from(&face_text);
+            let alias = upsert_registry_face(&state, &physical, &serial, &face_text);
+            let mut body = json!({
+                "ok": true,
+                "detail": detail,
+                "face": face_text,
+                // 登记表是否成功关联 (false = 物理序列号未解析, 仅本次推送生效)
+                "registry_linked": alias.is_some(),
             });
-            let mut body = json!({ "ok": true, "detail": detail, "face": face_text });
             if let Some(alias) = alias {
                 body["alias"] = Value::String(alias);
             }
@@ -355,6 +364,63 @@ pub(crate) async fn post_fleet_face(
         }
         Err(error) => ApiError::bad_request(error.to_string()).into_response(),
     }
+}
+
+/// 登记表用的物理序列号 (getprop → mDNS 反查; 都失败回落 udid)。
+fn physical_serial(state: &AppState, udid: &str) -> String {
+    state
+        .fleet
+        .discovery()
+        .registry_serial_of(udid)
+        .unwrap_or_else(|| udid.to_owned())
+}
+
+/// 人脸登记: 匹配到行就更新; 匹配不到且能确定物理序列号 (USB 或已解析)
+/// 则新建行, wifi 指向当前 IP:port。解析失败 (物理序列号仍是 IP) 时不建
+/// 垃圾行, 返回 None。返回 alias。
+fn upsert_registry_face(
+    state: &AppState,
+    physical: &str,
+    udid: &str,
+    face: &str,
+) -> Option<String> {
+    if let Some(alias) = update_registry_entry(state, physical, |entry| {
+        entry.face.clone_from(&face.to_string());
+        if entry.wifi.is_empty() && udid.contains(':') {
+            entry.wifi.clone_from(&udid.to_string());
+        }
+    }) {
+        return Some(alias);
+    }
+    let resolvable = physical != udid || !udid.contains(':');
+    if !resolvable {
+        return None;
+    }
+    // 无匹配行 → upsert 新行 (alias 由物理序列号派生)。
+    let mut doc = load_doc_or_default(&state.registry);
+    let alias = format!("dev_{}", physical.to_lowercase());
+    let entry = DeviceEntry {
+        serial: physical.to_string(),
+        wifi: if udid.contains(':') {
+            udid.to_string()
+        } else {
+            String::new()
+        },
+        port: 0,
+        mode: "auto".to_owned(),
+        cadence: 131,
+        speed_kmh: 13.33,
+        face: face.to_string(),
+        jrdevice: String::new(),
+    };
+    if doc.upsert(&alias, entry).is_err() {
+        return None;
+    }
+    if state.registry.save(&doc).is_err() {
+        tracing::warn!(alias = %alias, "registry 人脸新行保存失败");
+        return None;
+    }
+    Some(alias)
 }
 
 /// `POST /api/fleet/{key}/step-cadence` — `{cadence 80..220}` 写

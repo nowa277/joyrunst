@@ -326,20 +326,28 @@ async fn install_apk(adb: &Adb, serial: &str, pipeline: &mut Pipeline) {
 }
 
 /// ⑦ registry `face` 非空 → `jr_preset::push_face`。
+/// 登记行按物理序列号建键; 无线会话传入的 serial 可能是 IP:port —
+/// 先经发现层解析物理序列号再查找 (push 仍用原 serial, 即当前可用传输)。
 async fn push_registered_face(
     state: &AppState,
     serial: &str,
     doc: &RegistryDoc,
     pipeline: &mut Pipeline,
 ) {
-    let Some(face) = find_entry(doc, serial)
-        .map(|entry| entry.face.as_str())
-        .filter(|face| !face.is_empty())
-    else {
+    let registry_serial = state
+        .fleet
+        .discovery()
+        .registry_serial_of(serial)
+        .unwrap_or_else(|| serial.to_owned());
+    let face = find_entry(doc, &registry_serial)
+        .or_else(|| find_entry(doc, serial))
+        .map(|entry| entry.face.clone())
+        .filter(|face| !face.is_empty());
+    let Some(face) = face else {
         pipeline.step("face", true, "registry 未配置人脸, 跳过");
         return;
     };
-    let path = std::path::Path::new(face);
+    let path = std::path::Path::new(&face);
     if !path.is_file() {
         pipeline.step("face", false, format!("registry 人脸文件不存在: {face}"));
         return;
@@ -388,19 +396,50 @@ fn persist_probed_mode(
 
 fn register_if_missing(state: &AppState, serial: &str, pipeline: &mut Pipeline) {
     let mut doc = load_doc_or_default(&state.registry);
-    if let Some((alias, _)) = doc
+    // 无线会话的 serial 可能是 IP:port — 先解析物理序列号再匹配;
+    // 匹配到已登记行时回填 wifi (否则人脸/守卫按 udid 永远找不到该行)。
+    let physical = state
+        .fleet
+        .discovery()
+        .registry_serial_of(serial)
+        .unwrap_or_else(|| serial.to_owned());
+    // 先在可变借用了结 wifi 回填, 再落盘 (借用随后结束, save 需要整份 doc)。
+    let mut backfill_wifi = false;
+    let mut matched_alias: Option<String> = None;
+    if let Some((alias, entry)) = doc
         .entries
-        .iter()
-        .find(|(_, entry)| matches_serial(entry, serial))
+        .iter_mut()
+        .find(|(_, entry)| matches_serial(entry, &physical) || matches_serial(entry, serial))
     {
-        pipeline.step("registry", true, format!("已登记: {alias}"));
+        if entry.wifi.is_empty() && serial.contains(':') {
+            entry.wifi.clone_from(&serial.to_string());
+            backfill_wifi = true;
+        }
+        matched_alias = Some(alias.clone());
+    }
+    if let Some(alias) = matched_alias {
+        if backfill_wifi {
+            let backfilled = state.registry.save(&doc).is_ok();
+            let note = if backfilled {
+                format!("已登记: {alias} (wifi={serial})")
+            } else {
+                format!("已登记: {alias} (wifi 回填失败)")
+            };
+            pipeline.step("registry", true, note);
+        } else {
+            pipeline.step("registry", true, format!("已登记: {alias}"));
+        }
         return;
     }
-    let alias = unique_alias(&doc, serial);
+    let alias = unique_alias(&doc, &physical);
     let port = doc.next_port();
     let entry = DeviceEntry {
-        serial: serial.to_owned(),
-        wifi: String::new(),
+        serial: physical.clone(),
+        wifi: if serial.contains(':') && physical != serial {
+            serial.to_string()
+        } else {
+            String::new()
+        },
         port,
         mode: "auto".to_owned(),
         cadence: 131,

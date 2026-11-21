@@ -1564,21 +1564,27 @@ fn SessionCard(
             card_error.set(None);
             card_note.set(None);
             spawn_local(async move {
-                let outcome: Result<(), String> = async {
+                let outcome: Result<String, String> = async {
                     let buffer = JsFuture::from(file.array_buffer())
                         .await
                         .map_err(|e| format!("读取图片失败: {e:?}"))?;
                     let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
                     let body = json!({"filename": file_name, "data_b64": b64(&bytes)}).to_string();
-                    post_value(&format!("/api/fleet/{key}/face"), body).await?;
-                    Ok(())
+                    let value = post_value(&format!("/api/fleet/{key}/face"), body).await?;
+                    let linked = value.get("registry_linked").and_then(Value::as_bool);
+                    Ok(match linked {
+                        Some(false) => format!(
+                            "已推送设备 (本次跑步生效)；登记表未关联 — 建议重新接入后再传一次以持久化"
+                        ),
+                        _ => format!("已上传人脸图 {note_name}"),
+                    })
                 }
                 .await;
                 busy.set(false);
                 match outcome {
-                    Ok(()) => {
+                    Ok(note) => {
                         card_error.set(None);
-                        card_note.set(Some(format!("已上传人脸图 {note_name}")));
+                        card_note.set(Some(note));
                         refresh_fleet(fleet, fleet_error);
                     }
                     Err(e) => card_error.set(Some(e)),

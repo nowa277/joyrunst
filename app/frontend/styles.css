@@ -186,7 +186,11 @@ html {
 
 body {
   margin: 0;
-  min-height: 100vh;
+  /* 高度用 % 链 (html→body→app-shell) 而非 vh/dvh:
+   * WebKitGTK 窗口 resize 后 vh/dvh 可能不重算, footer 下方会留出
+   * 一大块未绘制区域; % 链随布局重算, 缩放/最大化都可靠。 */
+  height: 100%;
+  min-height: 100%;
   background: var(--canvas);
   color: var(--ink);
   font-family: var(--font-sans);
@@ -488,9 +492,8 @@ label.file-button:focus-within {
 .app-shell {
   display: flex;
   flex-direction: column;
-  height: 100vh;
-  height: 100dvh;
-  min-height: 100vh;
+  height: 100%;
+  min-height: 100%;
   overflow: hidden;
   background: var(--canvas);
   color: var(--ink);
@@ -1508,7 +1511,7 @@ pre.log {
 
   .app-shell {
     height: auto;
-    min-height: 100vh;
+    min-height: 100%;
     overflow: visible;
   }
 

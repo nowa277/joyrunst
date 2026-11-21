@@ -27,6 +27,8 @@ use crate::{
 
 /// tick 周期 — playback.py:231 (`sleep(.02)`)。
 const TICK: Duration = Duration::from_millis(20);
+/// `getprop ro.serialno` 探测超时 — 发现循环里每个新 udid 一次。
+const SERIAL_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// 播放状态 — 与 RS status.state 枚举一致 (**含 completed**, briefing 曾漏列)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,7 +209,10 @@ impl Discovery {
                                 .lock()
                                 .expect("discovery serials lock poisoned")
                                 .contains_key(&device.serial);
-                            if !known && let Ok(serial) = adb2.get_serialno(&device.serial).await {
+                            if !known
+                                && let Some(serial) =
+                                    resolve_physical_serial(&adb2, &device.serial).await
+                            {
                                 serials
                                     .lock()
                                     .expect("discovery serials lock poisoned")
@@ -241,6 +246,29 @@ impl Discovery {
             .cloned()
     }
 
+    /// 登记表用的物理序列号: getprop/get-serialno 缓存优先; IP 型 udid
+    /// 解析失败时经 mDNS 服务 (name↔address) 反查 — 服务名内嵌物理序列号。
+    /// USB 序列号原样返回。
+    #[must_use]
+    pub fn registry_serial_of(&self, udid: &str) -> Option<String> {
+        if let Some(serial) = self.serial_of(udid)
+            && serial != udid
+        {
+            return Some(serial);
+        }
+        if udid.contains(':') {
+            for service in self.wifi_services() {
+                if service.address == udid
+                    && let Some(serial) = mdns_name_serial(&service.name)
+                {
+                    return Some(serial);
+                }
+            }
+            return None;
+        }
+        Some(udid.to_owned())
+    }
+
     /// 最近一轮发现的设备。
     #[must_use]
     pub fn devices(&self) -> Vec<DeviceInfo> {
@@ -267,6 +295,40 @@ impl Discovery {
             .expect("discovery wifi lock poisoned")
             .clone()
     }
+}
+
+/// 解析 udid 的物理序列号: `getprop ro.serialno` / `ro.boot.serialno` 优先
+/// (WiFi 传输下 `get-serialno` 只回显传输地址, 无法用于合并 IP/mDNS 孪生条目),
+/// 失败回落 `get-serialno`。
+async fn resolve_physical_serial(adb: &Adb, udid: &str) -> Option<String> {
+    for prop in ["ro.serialno", "ro.boot.serialno"] {
+        if let Ok(value) = adb
+            .shell_checked(udid, &["getprop", prop], SERIAL_PROBE_TIMEOUT)
+            .await
+        {
+            let serial = value.trim();
+            if !serial.is_empty() {
+                return Some(serial.to_owned());
+            }
+        }
+    }
+    adb.get_serialno(udid).await.ok().map(|serial| {
+        let serial = serial.trim();
+        if serial.is_empty() {
+            udid.to_owned()
+        } else {
+            serial.to_owned()
+        }
+    })
+}
+
+/// `adb-<serial>-<suffix>._adb-tls-connect._tcp` 这类 mDNS 服务名 → 物理序列号。
+fn mdns_name_serial(name: &str) -> Option<String> {
+    let rest = name.strip_prefix("adb-")?;
+    let body = rest.split("._adb").next()?;
+    let dash = body.rfind('-')?;
+    let serial = &body[..dash];
+    (!serial.is_empty()).then(|| serial.to_owned())
 }
 
 /// 状态机句柄 — HTTP 层唯一入口。
