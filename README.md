@@ -83,10 +83,11 @@ cargo install trunk
 # adb: 安装 platform-tools, 或放入 ~/.local/bin/adb
 
 # 1) 构建 + 启动 (后端 8820, 桌面窗口)
-cargo build -p app && DISPLAY=:0 ./target/debug/app
+cargo build --release -p app && DISPLAY=:0 ./target/release/runst
 
 # 2) 前端热更新开发 (可选; 桌面壳读取 app/frontend/dist)
-cd app/frontend && trunk serve --address 127.0.0.1 --port 1420
+cd app/frontend && trunk build --release   # 前端产物嵌入二进制
+# 开发热更新 (可选): trunk serve --address 127.0.0.1 --port 1420
 
 # 3) 手机侧: 开发者选项 → USB 调试 (或无线调试),
 #    在 GUI 左栏设备卡点 ⚡接入 完成安装/授权/预置/连接

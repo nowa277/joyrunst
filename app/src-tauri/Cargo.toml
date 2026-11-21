@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 lints.workspace = true
 
+# 发布二进制叫 runst (而非默认的 app): target/release/runst
+[[bin]]
+name = "runst"
+path = "src/main.rs"
+
 [build-dependencies]
 tauri-build = { workspace = true }
 
