@@ -14,3 +14,6 @@ app/src-tauri/gen/schemas/
 *.log
 __pycache__/
 .DS_Store
+
+# 发布产物 (安装包不入库; 由 dist/ 本地生成或 CI 产出)
+/dist/

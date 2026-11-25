@@ -693,7 +693,12 @@ impl Machine {
         if self.state != State::Playing {
             if self.state != State::Paused {
                 let settings = self.settings;
-                let mut motion = match self.restore.take() {
+                // P1 (审查遗留 sess_437be5a4): restore 是 Copy — 先用它构造 motion 并
+                // 试发首点, send+arm 都成功后再 take(); 任一失败则保留 restore,
+                // 下次 start 从同一进度续跑 (旧实现先 take, send/arm 失败时进度随
+                // 局部 motion 丢弃, 下次 start 回到起点)。
+                let restore = self.restore;
+                let mut motion = match restore {
                     Some(saved) => Motion::resume(
                         &self.points,
                         &settings,
@@ -711,10 +716,14 @@ impl Machine {
             }
             self.pending = 0.0;
             self.last_tick = Instant::now();
-            // feed 衍生于状态机: 任何 start 都保证 feed=1 (仅 settings 通道实际写)。
+            // feed 衍生于状态机: 任何 start 都保证 feed=1 (仅 settings 通道实际写);
+            // paused→resume 与 fresh start 两路都幂等重挂 (MagicOS 拆 provider 后恢复)。
             if let Some(device) = self.device.as_mut() {
                 device.arm().await?;
             }
+            // P1: 仅当 send+arm 都成功才消耗 restore (paused 恢复本无 restore 可消耗);
+            // 任一失败则 restore 保留, 下次 start 从同一进度续跑。
+            self.restore = None;
             self.state = State::Playing;
             self.last_save = Instant::now();
             let _ = self.save();

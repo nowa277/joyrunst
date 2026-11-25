@@ -228,6 +228,19 @@ impl Fleet {
         &self.discovery
     }
 
+    /// P2 (审查遗留 sess_437be5a4): 物理身份归一 — 冲突判定的唯一比对面。
+    ///
+    /// 把 transport udid (USB serial / IP:port / mDNS name) 经 discovery 缓存
+    /// (`get-serialno` + mDNS name 反查) 归一到**物理序列号**, 使同一台手机
+    /// USB+WiFi 双接入时归一到同一身份。缓存未命中 (get-serialno 尚未解析完成)
+    /// 回退原始 udid — 保持既有行为, 下一轮发现自愈。
+    #[must_use]
+    pub fn physical_identity(&self, udid: &str) -> String {
+        self.discovery
+            .registry_serial_of(udid)
+            .unwrap_or_else(|| udid.to_owned())
+    }
+
     /// 当前活动会话 key (RS 兼容端点绑定面; connect 成功即更新)。
     #[must_use]
     pub fn active_key(&self) -> Option<String> {
@@ -267,12 +280,17 @@ impl Fleet {
     /// playing/paused → 返回冲突消息 (预置会清 jrgps_feed 掐断注入)。
     #[must_use]
     pub fn playing_conflict(&self, serial: &str) -> Option<String> {
+        // P2: 按物理身份归一比对 (USB+WiFi 双接入归一为同一台设备)。
+        let target = self.physical_identity(serial);
         let inner = self.inner.lock().expect("fleet lock poisoned");
         for (key, e) in &inner.sessions {
             let st = e.handle.status();
-            if st.udid.as_deref() == Some(serial)
-                && matches!(st.state, crate::State::Playing | crate::State::Paused)
-            {
+            let st_id = st
+                .udid
+                .as_deref()
+                .map(|u| self.physical_identity(u))
+                .unwrap_or_else(|| key.clone());
+            if st_id == target && matches!(st.state, crate::State::Playing | crate::State::Paused) {
                 return Some(format!(
                     "该设备正在会话 {key} 播放。预置会清 jrgps_feed 掐断注入 —— 先停那边, 或直接在该会话页面操作。"
                 ));
@@ -317,10 +335,21 @@ impl Fleet {
         // 连接成功: 物理设备级查重 (通道实际 serial 可能与请求 key 不同 — 自动选机)。
         // 冲突判定与注册都在锁内完成, await 点在锁外 (clippy::await-holding-lock)。
         let resolved = handle.status().udid.unwrap_or_else(|| key.clone());
+        // P2: 按物理身份归一比对 — 新会话与既有会话都归一到物理序列号,
+        // 同一台手机 USB+WiFi 双接入时归一为同一身份而冲突 (旧实现比 transport
+        // udid, USB serial 与 IP:port 永不相等 → 双会话并行)。
+        let resolved_id = self.physical_identity(&resolved);
         let collision = {
             let mut inner = self.inner.lock().expect("fleet lock poisoned");
-            let collision = inner.sessions.iter().any(|(_, e)| {
-                e.key != key && e.handle.status().udid.as_deref() == Some(resolved.as_str())
+            let collision = inner.sessions.iter().any(|(k, e)| {
+                k != &key
+                    && e.handle
+                        .status()
+                        .udid
+                        .as_deref()
+                        .map(|u| self.physical_identity(u))
+                        .unwrap_or_else(|| k.clone())
+                        == resolved_id
             });
             if !collision {
                 let watchdog = crate::watchdog::spawn(
