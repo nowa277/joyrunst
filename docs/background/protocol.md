@@ -306,3 +306,22 @@ pct 3.0 / lateral 1.5 / period 10.0 / loop true / seed 14。
 - 前端地图编辑器草稿: localStorage `runst-draft-v1:<key>` (`{points,name}`), 载入时校验
   ≤10000 点 / 坐标范围; 地点搜索只平移地图或 `position` 切定位, 不改路线 (RS 同款)。
 
+
+## 7. runst 增量: 防检测 v10.1 + 运行期拟真 (2026-11-27, 与上文 RS 基线的偏差)
+
+RS 基线条目 (§1.4/§2.2/§2.3/§5 的固定 accuracy 5.0、seed 14 等) 仍由对应代码
+在 factor=1.0/手工 settings 下保持字节兼容 (argv_lock 测试锁死); 生产路径的偏差:
+
+- **InjectChannel::set_point 增 `accuracy_factor`**: 两通道精度 = 基准 × 漂移因子
+  (0.7~1.9, 目标每 10~25s 换一次、smoothstep 插值, 钳 ≥3m)。命令格式不变
+  (testprovider `--accuracy` 仍是单个 float; jrpos 仍是 3 段)。
+- **减速带**: 播放经过 180~420s 后偶发 25~60s sin² 带 (中心降至 0.45~0.75×),
+  间隔 240~660s; 通过缩放基准配速实现, UI 读数与注入数据同步。
+- **一键流水线 random_seed 每跑随机** (pipeline::run_seed, 替代 §5 固定 seed 14):
+  横向抖动/配速相位/精度游走/减速带位置天天不同, 同路线轨迹不再逐日重合。
+  `/api/settings` 手工路径语义不变 (seed 由请求体决定)。
+- **海拔由设备端合成 (jrpatch v10.1)**: 真机实测 vivo `cmd location` 不支持
+  `--altitude`, 故海拔不进注入协议 — GpsFeed 注入 `terrainM(lat,lon,t)`
+  (坐标地形, 同址同高 + 分钟级垂直噪声), 且 app 进程内 hook `Location.getAltitude`
+  仅对无海拔 (NaN) 点兜底同一函数。取证: 首次合成打
+  `getAltitude synth first=…` 到 logcat (XposedBridge 通道)。

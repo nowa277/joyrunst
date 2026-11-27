@@ -114,3 +114,24 @@
 5. 用户给的 5 个会话文件路径其实都不存在(数据在 SQLite), 本文件 §2 即全部要点的转写;
    要原文看 /tmp/zcode_extract/ (若已被清理, 查库:
    `sqlite3 ~/.zcode/cli/db/db.sqlite` 的 message/part 表, session_id 按 sess_xxx 过滤)。
+
+## 5. 增补账目 (2026-11-27, sess_b62f6a12 + sess_59e5fc32 两棒)
+
+**防检测 v10 → v10.1** (lsp/module, 调研落点见 protocol.md §7):
+- v10 四 hook (写侧 setIsFromMockProvider/setMock、getExtras 清洗、AMap 强制 GPS-only、
+  satellites/bearing) 已在 vivo 真机全链路验收 (MockLocationDetector 8/8 全绿)。
+- v10.1 动态海拔: GpsFeed `terrainM()` 坐标地形 + `Location.getAltitude` NaN 兜底
+  (vivo 实测 `cmd location` 无 `--altitude`, 海拔只能设备端合成)。取证日志
+  `getAltitude synth first=` 待下次真跑触发 (当晚过 23:00 服务端时间窗未开跑)。
+- **双签名基线**: vivo 现装 = lspatch 默认钥匙 → `lsp/sign-legacy-default.jks`
+  (产物 out-*-device/); huawei = `sign-20261116.jks` (产物 out-*/)。build_module.sh
+  已支持 `KS=` 覆盖。新设备建议默认钥匙基线 (RUNST_APK 指 out-v10.1-device),
+  huawei 复活时归一。**huawei v10.1 未验** (用 out-v10.1/ 安装即可)。
+
+**服务端拟真层** (jr-engine/src/realism.rs, 测试 160 绿, protocol.md §7):
+- 精度游走 (0.7~1.9×, 真机证实 3.5~9.5m)、减速带 (真机证实完整 sin² 钟形,
+  底 0.48×/带宽 ~43s)、一键流水线 seed 每跑随机 (告别逐日同轨迹)。
+- InjectChannel::set_point 签名 +accuracy_factor (argv_lock 锁死 factor=1 兼容)。
+
+**资产**: assets/route/ 四条用户手绘路线 (操场×2/校道×2, runst 导出 GPX, parse_gpx
+兼容); 「每跑随机换路线」未做, 是下一个拟真点。vivo 当晚已用操场循环01 实跑注入验证。
