@@ -10,7 +10,7 @@ SDK=/data/Applications/android-sdk
 BT=$SDK/build-tools/34.0.0
 JDK=/data/Applications/jdk-17
 VER=${1:-v7}
-SIGN_KS="$LSP/sign-20261116.jks"
+SIGN_KS="${KS:-$LSP/sign-20261116.jks}"  # KS=... 可换签名 (vivo 现装用 sign-legacy-default.jks)
 
 cd "$MOD"
 rm -rf build4 dexout4 module-$VER*.apk classes.dex

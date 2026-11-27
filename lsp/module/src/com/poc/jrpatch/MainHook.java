@@ -200,6 +200,36 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": setLocationMode hook skip: " + t);
         }
 
+        // 14) 海拔兜底 (v10.1): 真机实测 vivo `cmd location` 不支持 --altitude,
+        //     testprovider 通道交付的 Location 无海拔 (getAltitude()=NaN), 服务端会
+        //     收到整列缺失/0。只兜「无海拔」的点: 真实海拔原样透传; terrainM 按坐标
+        //     取值, 与 settings 通道 (GpsFeed) 的海拔口径完全一致 (同址同高)。
+        try {
+            final java.util.concurrent.atomic.AtomicBoolean once =
+                    new java.util.concurrent.atomic.AtomicBoolean();
+            XposedHelpers.findAndHookMethod(Location.class, "getAltitude",
+                    new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    Object r = param.getResult();
+                    if (r instanceof Double && ((Double) r).isNaN()) {
+                        Location self = (Location) param.thisObject;
+                        double alt = GpsFeed.terrainM(self.getLatitude(), self.getLongitude(),
+                                System.currentTimeMillis());
+                        param.setResult(alt);
+                        if (once.compareAndSet(false, true)) {
+                            XposedBridge.log(TAG + ": getAltitude synth first="
+                                    + String.format(java.util.Locale.US, "%.1fm", alt)
+                                    + " provider=" + self.getProvider());
+                        }
+                    }
+                }
+            });
+            XposedBridge.log(TAG + ": hook getAltitude ok (NaN->terrain)");
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": getAltitude hook skip: " + t);
+        }
+
         // 6) 计步合成 (v2): L0.c sink 接管 + L0.b 真实事件屏蔽, settings global 调参
         StepHook.install(cl);
 
@@ -216,7 +246,7 @@ public class MainHook implements IXposedHookLoadPackage {
         // 10) 设备标识可控 (v9): 覆盖 ANDROID_ID, 免重装换账号
         DeviceHook.install(cl);
 
-        JrLog.w("module v10 loaded");
+        JrLog.w("module v10.1 loaded");
     }
 
     /** jramap_gps_only 开关 (默认 1): 高德只走 GPS 通道, 掐断自有 LBS 多源评分 */

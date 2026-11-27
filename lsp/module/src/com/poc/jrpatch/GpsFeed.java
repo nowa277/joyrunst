@@ -31,6 +31,8 @@ import android.provider.Settings;
  *   注入的 Location 天生带 mock 标记 -> 已被 MainHook 的
  *   isFromMockProvider()/isMock() 钩子统一改回 false;
  *   v10 起注入点补 satellites extras + bearing (运动学连续性)。
+ *   v10.1 起海拔由 setAltitude(10.0) 改为 terrainM() 坐标地形 (同址同高) —
+ *   恒定海拔是服务端最易抓的机器特征 (count(distinct altitude)=1)。
  */
 public final class GpsFeed {
     private static final String TAG = "JRPatch";
@@ -185,7 +187,8 @@ public final class GpsFeed {
                 }
             }
             try {
-                loc.setAltitude(10.0);
+                // v10.1: 动态海拔 — 坐标地形 + GPS 垂直噪声 (MainHook getAltitude 兜底共用)
+                loc.setAltitude(terrainM(lat, lon, nowMs));
             } catch (Throwable ignored) { }
 
             m.setTestProviderLocation(PROVIDER, loc);
@@ -243,6 +246,21 @@ public final class GpsFeed {
         double a = Math.sin(dp / 2) * Math.sin(dp / 2)
                 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) * Math.sin(dl / 2);
         return 2 * r * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    /**
+     * v10.1: 动态海拔 — 由经纬度推平滑地形起伏 (米): 同一坐标恒得同一高程
+     * (与运动学一致, 服务端 cross-check 过得了), 幅值 ~±42m 校区缓坡尺度;
+     * 叠加分钟级缓变垂直噪声 (真实 GPS 的海平面拟合抖动 ±2m)。
+     * GpsFeed 注入与 MainHook getAltitude 兜底共用, 两通道海拔口径一致。
+     */
+    static double terrainM(double lat, double lon, long nowMs) {
+        double x = lon * 111320.0, y = lat * 110540.0;
+        double h = 38.0
+                + 22.0 * Math.sin(y / 850.0 + 0.7)
+                + 14.0 * Math.sin(x / 640.0 - 1.3)
+                + 6.0 * Math.sin((x + y) / 300.0);
+        return h + 1.8 * Math.sin(nowMs / 47000.0) + 0.9 * Math.sin(nowMs / 9100.0);
     }
 
     /** v10: 初始航向角 (0-360, 正北起顺时针), 与 setSpeed 配合保持运动学连续 */
