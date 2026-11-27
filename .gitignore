@@ -26,6 +26,7 @@ __pycache__/
 /lsp/module/*.apk
 /lsp/module/classes.dex
 /lsp/module/*.keystore
+/lsp/out*/
 /apk/
 
 *.idsig
