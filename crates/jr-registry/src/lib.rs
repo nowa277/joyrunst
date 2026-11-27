@@ -167,6 +167,12 @@ impl Registry {
         &self.backup_dir
     }
 
+    /// 登记文件路径 (调用方可据此定位同目录的伴随配置, 如 `mockapps.txt`)。
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// 读取并校验整表 — `_` 前缀键原样保留 (元数据), 其余键过 alias 正则
     /// `^[a-z][a-z0-9_]*$` (store.py:14)。
     ///

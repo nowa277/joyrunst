@@ -223,6 +223,11 @@ async fn run(state: &AppState, serial: &str) -> OnboardOutcome {
         ),
     }
 
+    // ⑤b 设备卫生检查 (v10 防检测): 高德 `setInstallHighDangerMockApp` 会枚举设备上
+    //    已装的已知虚拟定位 app 并写进质量报告交给 app 风控 (看雪 thread-293280)。
+    //    命中只警示不阻塞 (用户可能有保留理由)。
+    check_mock_apps(adb, serial, state, &mut pipeline).await;
+
     // ⑥ 设备预置 (registry 参数或未登记默认)。
     let doc = load_doc_or_default(&state.registry);
     let params = find_entry(&doc, serial)
@@ -485,4 +490,71 @@ fn state_label(state: DeviceState) -> &'static str {
         DeviceState::Unauthorized => "unauthorized",
         DeviceState::Missing => "missing",
     }
+}
+
+/// 已知虚拟定位 app 包名 (高德风控枚举对象, 看雪 thread-293280)。
+/// 各包名均为公开应用市场可查的主流假定位 app; 名单可用
+/// `<registry 目录>/mockapps.txt` 追加 (一行一个包名, `#` 注释)。
+const KNOWN_MOCK_APPS: [&str; 6] = [
+    "com.incorporateapps.fakegps_fre",
+    "com.incorporateapps.fakegps_route",
+    "com.blogspot.newapphorizons.fakegps",
+    "com.lexa.fakegps",
+    "com.lexa.fakegpsdonate",
+    "com.theappninjas.fakegpsjoystick",
+];
+
+/// ⑤b 设备卫生: `pm list packages -3` 比对已知虚拟定位 app。
+/// 命中恒 ok=true (不计入失败), detail 带卸载建议。
+async fn check_mock_apps(adb: &Adb, serial: &str, state: &AppState, pipeline: &mut Pipeline) {
+    let extra = mock_app_extra_list(state);
+    let total = KNOWN_MOCK_APPS.len() + extra.len();
+    let Ok(output) = adb
+        .shell_checked(serial, &["pm", "list", "packages", "-3"], STEP_TIMEOUT)
+        .await
+    else {
+        pipeline.step("设备卫生", true, "pm list packages 不可用, 跳过");
+        return;
+    };
+    let candidates: Vec<String> = KNOWN_MOCK_APPS
+        .iter()
+        .map(|pkg| (*pkg).to_owned())
+        .chain(extra)
+        .collect();
+    let hits: Vec<String> = candidates
+        .iter()
+        .filter(|pkg| output.contains(&format!("package:{pkg}")))
+        .cloned()
+        .collect();
+    if hits.is_empty() {
+        pipeline.step(
+            "设备卫生",
+            true,
+            format!("无已知虚拟定位 app (比对 {total} 项)"),
+        );
+    } else {
+        pipeline.step(
+            "设备卫生",
+            true,
+            format!(
+                "发现已知虚拟定位 app: {} — 高德 setInstallHighDangerMockApp 风控可见, 建议卸载",
+                hits.join(", ")
+            ),
+        );
+    }
+}
+
+/// 用户自定义补充名单: `<registry 目录>/mockapps.txt`, 一行一个包名, `#` 注释。
+fn mock_app_extra_list(state: &AppState) -> Vec<String> {
+    let Some(dir) = state.registry.path().parent() else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join("mockapps.txt")) else {
+        return Vec::new();
+    };
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect()
 }
