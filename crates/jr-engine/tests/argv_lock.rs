@@ -88,7 +88,12 @@ async fn settings_channel_argv_matches_rs() {
     .unwrap_or_else(|e| panic!("settings connect: {e}; argv: {:?}", fake.lines()));
 
     channel.arm().await.expect("arm");
-    channel.set_point(point(), false).await.expect("set");
+    channel.set_point(point(), 1.0, false).await.expect("set");
+    // 拟真精度漂移: 因子 1.5 → accuracy 5.0*1.5=7.5 (Python str() 格式)
+    channel
+        .set_point(point(), 1.5, false)
+        .await
+        .expect("set drift");
     channel.clear().await.expect("clear");
 
     let lines = fake.lines();
@@ -110,6 +115,11 @@ async fn settings_channel_argv_matches_rs() {
         lines
             .iter()
             .any(|l| l == "-s fake shell settings put global jrpos 22.93012346,113.85800000,5.0")
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "-s fake shell settings put global jrpos 22.93012346,113.85800000,7.5")
     );
     // clear: feed=0 + 删 jrpos, 两步都在
     assert!(
@@ -138,8 +148,11 @@ async fn testprovider_channel_argv_matches_rs() {
     .expect("testprovider connect");
     assert_eq!(channel.mode(), ChannelMode::TestProvider);
 
-    channel.set_point(point(), false).await.expect("set");
-    channel.set_point(point(), false).await.expect("set again");
+    channel.set_point(point(), 1.0, false).await.expect("set");
+    channel
+        .set_point(point(), 1.0, false)
+        .await
+        .expect("set again");
     channel.clear().await.expect("clear");
     channel.shutdown().await.expect("shutdown");
 

@@ -143,10 +143,17 @@ pub struct Diagnostics {
 #[async_trait]
 pub trait InjectChannel: Send {
     /// 下发一个点。`Ok(false)` = 被节流跳过, 未实际下发 (android.py:196-199)。
+    /// `accuracy_factor` 为拟真精度漂移因子 (realism, 常态 1.0), 实现方乘在
+    /// provider 基准精度上并钳到 ≥3 m。
     ///
     /// # Errors
     /// 坐标非法 ([`EngineError::Invalid`]) 或 adb 失败。
-    async fn set_point(&mut self, point: Point, force: bool) -> Result<bool, EngineError>;
+    async fn set_point(
+        &mut self,
+        point: Point,
+        accuracy_factor: f64,
+        force: bool,
+    ) -> Result<bool, EngineError>;
 
     /// 置 `jrgps_feed=1` (settings 通道); testprovider 通道为无操作。
     /// connect 成功与 start 都会调用 — 幂等, 是 stop→start 死注入 (pitfalls #R7) 的修复点。
@@ -505,7 +512,12 @@ impl TestProviderChannel {
 
 #[async_trait]
 impl InjectChannel for TestProviderChannel {
-    async fn set_point(&mut self, point: Point, force: bool) -> Result<bool, EngineError> {
+    async fn set_point(
+        &mut self,
+        point: Point,
+        accuracy_factor: f64,
+        force: bool,
+    ) -> Result<bool, EngineError> {
         let (lat, lon) = (point.latitude, point.longitude);
         if !lat.is_finite()
             || !lon.is_finite()
@@ -535,11 +547,13 @@ impl InjectChannel for TestProviderChannel {
             }
             let name = Self::provider_name(*provider);
             self.ensure_provider(*provider).await?;
-            let accuracy = match provider {
+            let base = match provider {
                 Provider::Gps => self.options.gps_accuracy,
                 Provider::Network => self.options.network_accuracy,
                 Provider::Both => unreachable!(),
             };
+            // 拟真精度漂移 (realism.accuracy_factor), 钳到 ≥3 m 不违背常识。
+            let accuracy = (base * accuracy_factor).max(3.0);
             if let Err(error) = self.set_test_location(name, &location, accuracy).await {
                 // Joyrun 启动跑步时会把 test provider 还原为非 test 状态; 重新注册后
                 // 重试一次, 避免整个会话掉线/冻结在起点。
@@ -664,7 +678,12 @@ pub struct SettingsChannel {
 
 #[async_trait]
 impl InjectChannel for SettingsChannel {
-    async fn set_point(&mut self, point: Point, _force: bool) -> Result<bool, EngineError> {
+    async fn set_point(
+        &mut self,
+        point: Point,
+        accuracy_factor: f64,
+        _force: bool,
+    ) -> Result<bool, EngineError> {
         let (lat, lon) = (point.latitude, point.longitude);
         if !lat.is_finite()
             || !lon.is_finite()
@@ -673,7 +692,8 @@ impl InjectChannel for SettingsChannel {
         {
             return Err(EngineError::Invalid("Invalid coordinates".into()));
         }
-        let accuracy = self.options.gps_accuracy;
+        // 拟真精度漂移 (realism.accuracy_factor), 钳到 ≥3 m; 设备端 GpsFeed 原样使用。
+        let accuracy = (self.options.gps_accuracy * accuracy_factor).max(3.0);
         let value = format!("{lat:.8},{lon:.8},{}", fmt_num(accuracy));
         self.adb
             .shell_checked(

@@ -16,6 +16,7 @@ pub mod device;
 pub mod machine;
 #[cfg(feature = "test-util")]
 pub mod mock;
+pub mod realism;
 #[cfg(test)]
 mod tests;
 pub mod watchdog;

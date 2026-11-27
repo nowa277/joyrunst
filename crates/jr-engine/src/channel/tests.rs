@@ -98,7 +98,7 @@ async fn settings_channel_writes_exact_jrpos_format() {
         .await
         .expect("connect");
     channel
-        .set_point(Point::new(22.930_123_456, 113.858_987_654), false)
+        .set_point(Point::new(22.930_123_456, 113.858_987_654), 1.0, false)
         .await
         .expect("set");
     let _ = std::fs::remove_file(&script);

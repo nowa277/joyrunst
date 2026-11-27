@@ -247,6 +247,8 @@ pub(crate) async fn post_fleet_run(
     }
 
     // ⑥ settings 整包 (runner.py:182-185): 配速取 registry, 其余固定。
+    // seed 每跑随机 (拟真): 固定 seed 会让横向抖动/配速相位/精度游走/减速带位置
+    // 天天相同, 同一路线的 GPS 轨迹完全重合 — 服务端连看两次跑就能看出机器特征。
     let speed = entry.map_or(DEFAULT_SPEED_KMH, |entry| entry.speed_kmh);
     let settings = Settings {
         speed_kmh: speed,
@@ -255,7 +257,7 @@ pub(crate) async fn post_fleet_run(
         lateral_variation_m: 1.5,
         variation_period: 10.0,
         loop_: true,
-        random_seed: 14,
+        random_seed: run_seed(),
     };
     match handle
         .call(|reply| Command::Settings { settings, reply })
@@ -589,6 +591,15 @@ fn parse_wlan_ip(text: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// 跑级随机种子: 纳秒时钟 × 黄金比例, 截到 Settings 合法域 0..=2^31-1
+/// (不引 rand 依赖; 每次一键流水线取一次, 同跑内所有拟真维度共享该种子)。
+fn run_seed() -> i64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(14, |d| d.as_nanos() as u64);
+    (nanos.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 33) as i64 % 2_147_483_648
 }
 
 #[cfg(test)]

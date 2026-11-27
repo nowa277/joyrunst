@@ -391,3 +391,56 @@ async fn session_round_trip() {
     assert_eq!(st.settings.speed_kmh, 300.0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- realism: 精度游走与减速带 (确定性、有界、种子敏感) ----
+
+#[test]
+fn realism_accuracy_walk_is_deterministic_bounded_and_idempotent() {
+    use crate::realism::Realism;
+    let mut a = Realism::new(7);
+    let mut b = Realism::new(7);
+    let mut t = 0.0;
+    while t <= 900.0 {
+        let va = a.accuracy_factor(t);
+        assert_eq!(va, b.accuracy_factor(t), "同种子必须同曲线");
+        assert!((0.7 - 1e-9..=1.9 + 1e-9).contains(&va), "因子出界: {va}");
+        assert_eq!(
+            a.accuracy_factor(t),
+            va,
+            "同 t 重复采样不得变值 (tick/send 各采一次)"
+        );
+        t += 0.5;
+    }
+}
+
+#[test]
+fn realism_dips_start_late_stay_in_band_and_vary_by_seed() {
+    use crate::realism::Realism;
+    let mut r = Realism::new(11);
+    let mut t = 0.0;
+    let mut min_factor = 1.0_f64;
+    let mut dip_steps = 0_u32;
+    while t <= 3600.0 {
+        let f = r.speed_factor(t);
+        assert!(f > 0.0 && f <= 1.0, "倍率出界: {f}");
+        assert!(f >= 0.45 - 1e-9, "带深不得深于 0.45: {f}");
+        if t < 180.0 {
+            assert_eq!(f, 1.0, "首带不得早于 180s (起跑热身)");
+        }
+        if f < 0.999 {
+            dip_steps += 1;
+        }
+        min_factor = min_factor.min(f);
+        t += 0.5;
+    }
+    assert!(min_factor < 0.8, "一小时内必出现减速带: min={min_factor}");
+    assert!(dip_steps > 10, "减速带应有时长 (≥25s): steps={dip_steps}");
+    // 不同种子 ⇒ 带位置不同 (连跑两次轨迹不重合的根基)
+    let mut r1 = Realism::new(3);
+    let mut r2 = Realism::new(4);
+    let differs = (0..=120).any(|i| {
+        let t = f64::from(i) * 30.0;
+        (r1.speed_factor(t) - r2.speed_factor(t)).abs() > 1e-9
+    });
+    assert!(differs, "不同种子的减速带排布必须不同");
+}

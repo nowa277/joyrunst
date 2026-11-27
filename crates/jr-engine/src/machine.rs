@@ -17,6 +17,8 @@ use std::{
 
 use jr_adb::{Adb, DeviceInfo};
 use jr_core::{Motion, Point, Settings, route_points};
+
+use crate::realism::Realism;
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -426,6 +428,7 @@ impl DeviceActor {
             last_tick: Instant::now(),
             last_save: Instant::now(),
             restore: None,
+            realism: None,
             error: None,
             status_tx,
             discovery: discovery.clone(),
@@ -460,6 +463,8 @@ struct Machine {
     last_save: Instant,
     /// 从 session 文件恢复的播放进度 (仅进程重启后使用)。
     restore: Option<PlaybackRestore>,
+    /// 运行期拟真层 (精度游走 + 减速带); start 时随 motion 创建, 种子 = random_seed。
+    realism: Option<Realism>,
     error: Option<String>,
     status_tx: watch::Sender<Status>,
     discovery: Discovery,
@@ -713,6 +718,13 @@ impl Machine {
                 let launch = motion.advance(0.0, &settings).point;
                 self.send(launch, true).await?;
                 self.motion = Some(motion);
+                // 新跑重建拟真层: 同 seed 同轨迹 (可复现), seed 每跑随机 (pipeline)。
+                self.realism = Some(Realism::new(settings.random_seed));
+            }
+            // paused→resume 且拟真层随进程重启丢失时按当前 seed 重建。
+            if self.realism.is_none() {
+                let settings = self.settings;
+                self.realism = Some(Realism::new(settings.random_seed));
             }
             self.pending = 0.0;
             self.last_tick = Instant::now();
@@ -790,10 +802,18 @@ impl Machine {
 
     /// playback.py:96-101 — 发送一个点, 成功才更新 current。
     async fn send(&mut self, point: Point, route: bool) -> Result<(), EngineError> {
+        // 拟真精度: 时间锚定播放经过秒数; 无拟真层 (手动点位等) 用中性因子 1.0。
+        let t = self.motion.as_ref().map_or(0.0, Motion::elapsed);
+        let accuracy_factor = self.realism.as_mut().map_or(1.0, |r| r.accuracy_factor(t));
         let Some(device) = self.device.as_mut() else {
             return Ok(());
         };
-        let sent = match tokio::time::timeout(SEND_TIMEOUT, device.set_point(point, !route)).await {
+        let sent = match tokio::time::timeout(
+            SEND_TIMEOUT,
+            device.set_point(point, accuracy_factor, !route),
+        )
+        .await
+        {
             Ok(Ok(sent)) => sent,
             Ok(Err(e)) => return Err(e),
             Err(_) => return Err(EngineError::Channel("send timed out".into())),
@@ -824,7 +844,21 @@ impl Machine {
         let Some(motion) = self.motion.as_mut() else {
             return;
         };
-        let step = motion.advance(dt, &self.settings);
+        // 减速带 (realism): 带内按 sin² 钟形压低基准配速, 速度与里程推进同步下降,
+        // UI 读数与注入数据一致; 带外 factor 恒 1.0, 不复制 settings。
+        let speed_factor = self
+            .realism
+            .as_mut()
+            .map_or(1.0, |r| r.speed_factor(motion.elapsed()));
+        let settings = if speed_factor < 1.0 {
+            Settings {
+                speed_kmh: self.settings.speed_kmh * speed_factor,
+                ..self.settings
+            }
+        } else {
+            self.settings
+        };
+        let step = motion.advance(dt, &settings);
         let done = step.done;
         self.speed = if done { 0.0 } else { step.speed_kmh };
         if let Err(e) = self.send(step.point, !done).await {

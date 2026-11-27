@@ -112,17 +112,29 @@ impl MockChannel {
 
 #[async_trait]
 impl InjectChannel for MockChannel {
-    async fn set_point(&mut self, point: Point, force: bool) -> Result<bool, EngineError> {
+    async fn set_point(
+        &mut self,
+        point: Point,
+        accuracy_factor: f64,
+        force: bool,
+    ) -> Result<bool, EngineError> {
         let mut state = self.probe.state.lock().expect("mock state lock poisoned");
         if state.fail_set_point {
             return Err(EngineError::Channel("mock send failed".into()));
         }
         state.set_point_count += 1;
         if self.mode == ChannelMode::Settings {
-            // 与 SettingsChannel 相同的 jrpos 格式 (8 位小数 + accuracy)
+            // 与 SettingsChannel 相同的 jrpos 格式 (8 位小数 + accuracy, 含拟真漂移)
+            let accuracy = (self.options.gps_accuracy * accuracy_factor).max(3.0);
+            let accuracy = format!("{accuracy}");
+            let accuracy = if accuracy.contains('.') {
+                accuracy
+            } else {
+                format!("{accuracy}.0")
+            };
             state.jrpos = Some(format!(
-                "{:.8},{:.8},{}",
-                point.latitude, point.longitude, "5.0"
+                "{:.8},{:.8},{accuracy}",
+                point.latitude, point.longitude
             ));
         }
         let _ = force;
