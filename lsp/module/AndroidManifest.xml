@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.poc.jrpatch">
+    <application android:label="JRPatch" android:hasCode="true">
+        <meta-data android:name="xposedminversion" android:value="53"/>
+        <meta-data android:name="xposeddescription"
+            android:value="joyrun: mock 放行 + 防检测加固 (v10 写侧堵源头/extras清洗/GPS-only)"/>
+        <meta-data android:name="xposedscope" android:value="com.joyrunworld.app"/>
+    </application>
+</manifest>

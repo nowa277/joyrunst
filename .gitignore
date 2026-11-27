@@ -17,3 +17,13 @@ __pycache__/
 
 # 发布产物 (安装包不入库; 由 dist/ 本地生成或 CI 产出)
 /dist/
+
+# LSPatch 工具链本地件: 签名密钥/打包器/目标 APK/构建产物不入库, 只保留模块源码
+/lsp/lspatch.jar
+/lsp/*.jks
+/lsp/module/build*/
+/lsp/module/dexout*/
+/lsp/module/*.apk
+/lsp/module/classes.dex
+/lsp/module/*.keystore
+/apk/
