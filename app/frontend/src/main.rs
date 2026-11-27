@@ -747,6 +747,7 @@ fn snapshot_route(points: RwSignal<Vec<PointData>>, history: RwSignal<Vec<Vec<Po
 
 /// 等待容器挂载后调用 RunstMap.init; 回调通过 Closure::into_js_value 交给 JS
 /// (泄漏到页面生命周期, 地图常驻页面, init 只发生一次)。最多重试 120 帧。
+#[allow(clippy::too_many_arguments)] // 信号组 + 重试计数, 打包 struct 反而绕
 fn init_map_when_ready(
     div_id: String,
     points: RwSignal<Vec<PointData>>,
@@ -754,6 +755,7 @@ fn init_map_when_ready(
     map_error: RwSignal<Option<String>>,
     tile_note: RwSignal<Option<String>>,
     online: RwSignal<bool>,
+    editing: RwSignal<bool>,
     attempt: u32,
 ) {
     let Some(window) = web_sys::window() else {
@@ -778,6 +780,7 @@ fn init_map_when_ready(
                 map_error,
                 tile_note,
                 online,
+                editing,
                 attempt + 1,
             );
         });
@@ -875,6 +878,9 @@ fn init_map_when_ready(
             }
             Ok(_) => {
                 map_error.set(None);
+                // 编辑模式可能在 init 完成前就被置位 (Effect 先于延迟 init 重试),
+                // init 成功后按当前信号补一次, 否则点击加点会被 map.js 忽略。
+                map_set_mode(editing.get_untracked());
                 // 首屏/会话切换缩放到整条路线; 之后的编辑动作不打断视角。
                 let _ = map_set_route_fit(&points.get_untracked());
             }
@@ -1573,9 +1579,8 @@ fn SessionCard(
                     let value = post_value(&format!("/api/fleet/{key}/face"), body).await?;
                     let linked = value.get("registry_linked").and_then(Value::as_bool);
                     Ok(match linked {
-                        Some(false) => format!(
-                            "已推送设备 (本次跑步生效)；登记表未关联 — 建议重新接入后再传一次以持久化"
-                        ),
+                        Some(false) => "已推送设备 (本次跑步生效)；登记表未关联 — 建议重新接入后再传一次以持久化"
+                            .to_owned(),
                         _ => format!("已上传人脸图 {note_name}"),
                     })
                 }
@@ -1971,6 +1976,54 @@ fn download_text(filename: &str, mime: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 文本文件保存结果 (桌面原生对话框 vs 浏览器 anchor 下载)。
+enum SaveOutcome {
+    /// 已写入该路径 (桌面端)。
+    Saved(String),
+    /// 用户取消保存对话框。
+    Cancelled,
+    /// 非 Tauri 环境 (浏览器调试) — 调用方回落 anchor 下载。
+    Unavailable,
+}
+
+/// 桌面端原生「另存为」: WebKitGTK 不会把 `a[download]` 的 blob 落盘
+/// (wry 未注册 download handler), 所以导出必须经 Tauri command 写文件。
+async fn save_via_tauri(filename: &str, content: &str) -> Result<SaveOutcome, String> {
+    let Some(window) = web_sys::window() else {
+        return Ok(SaveOutcome::Unavailable);
+    };
+    let tauri = js_sys::Reflect::get(&window, &JsValue::from_str("__TAURI__"))
+        .map_err(|e| format!("读取 __TAURI__ 失败: {e:?}"))?;
+    if tauri.is_undefined() || tauri.is_null() {
+        return Ok(SaveOutcome::Unavailable);
+    }
+    let core = js_sys::Reflect::get(&tauri, &JsValue::from_str("core"))
+        .map_err(|e| format!("读取 __TAURI__.core 失败: {e:?}"))?;
+    let invoke = js_sys::Reflect::get(&core, &JsValue::from_str("invoke"))
+        .map_err(|e| format!("读取 invoke 失败: {e:?}"))?;
+    let invoke: js_sys::Function = invoke
+        .dyn_into()
+        .map_err(|_| "__TAURI__.core.invoke 不是函数".to_owned())?;
+    let args = js_sys::Object::new();
+    for (key, value) in [("defaultName", filename), ("content", content)] {
+        let _ = js_sys::Reflect::set(&args, &JsValue::from_str(key), &JsValue::from_str(value));
+    }
+    let promise = invoke
+        .call2(&core, &JsValue::from_str("save_text_file"), args.as_ref())
+        .map_err(|e| format!("调用保存命令失败: {e:?}"))?;
+    let promise: js_sys::Promise = promise
+        .dyn_into()
+        .map_err(|_| "保存命令未返回 Promise".to_owned())?;
+    let result = JsFuture::from(promise)
+        .await
+        .map_err(|e| format!("保存失败: {e:?}"))?;
+    if let Some(path) = result.as_string() {
+        Ok(SaveOutcome::Saved(path))
+    } else {
+        Ok(SaveOutcome::Cancelled)
+    }
+}
+
 /// 未绑定会话时的草稿键 (无会话也可先编辑/导入路线)。
 const UNBOUND_DRAFT_KEY: &str = "__unbound__";
 
@@ -2004,6 +2057,7 @@ fn MapPanel(
             map_error,
             tile_note,
             online,
+            editing,
             0,
         );
     });
@@ -2027,7 +2081,15 @@ fn MapPanel(
         let draft = read_draft(&draft_key);
         let (next_points, next_name) = match session_route {
             Some(route) if !editing => (route.points, route.name),
-            _ => draft.unwrap_or_default(),
+            _ => draft.unwrap_or_else(|| {
+                // 断开连接 (key→None) 时不要把画布上正在编辑的路线清空:
+                // 无会话且无未绑定草稿 → 沿用当前点, 用户可继续画/导出。
+                if key.is_none() {
+                    (points.get_untracked(), name.get_untracked())
+                } else {
+                    (Vec::new(), String::new())
+                }
+            }),
         };
         loading.set(true);
         points.set(next_points);
@@ -2245,13 +2307,30 @@ fn MapPanel(
             .unwrap_or(&stem);
         let filename = format!("{stem}.gpx");
         let document = gpx_text(&route_name, &route);
-        match download_text(&filename, "application/gpx+xml", &document) {
-            Ok(()) => {
-                editor_error.set(None);
-                editor_note.set(Some(format!("已导出 {filename}")));
+        // 桌面端走原生“另存为” (WebKitGTK 不落盘 blob 下载);
+        // 浏览器调试走 anchor 下载。
+        spawn_local(async move {
+            match save_via_tauri(&filename, &document).await {
+                Ok(SaveOutcome::Saved(path)) => {
+                    editor_error.set(None);
+                    editor_note.set(Some(format!("已导出到 {path}")));
+                }
+                Ok(SaveOutcome::Cancelled) => {
+                    editor_error.set(None);
+                    editor_note.set(Some("已取消导出".to_owned()));
+                }
+                Ok(SaveOutcome::Unavailable) => {
+                    match download_text(&filename, "application/gpx+xml", &document) {
+                        Ok(()) => {
+                            editor_error.set(None);
+                            editor_note.set(Some(format!("已导出 {filename}")));
+                        }
+                        Err(e) => editor_error.set(Some(e)),
+                    }
+                }
+                Err(e) => editor_error.set(Some(e)),
             }
-            Err(e) => editor_error.set(Some(e)),
-        }
+        });
     };
 
     let on_import = move |ev: leptos::ev::Event| {

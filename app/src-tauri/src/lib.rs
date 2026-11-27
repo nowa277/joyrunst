@@ -19,6 +19,34 @@ fn greet(name: &str) -> String {
     format!("你好, {name}! runst M1 桌面壳 (Tauri 2) 已就绪")
 }
 
+/// 保存文本文件 (GPX 导出) — 弹系统“另存为”对话框后写盘。
+///
+/// WebKitGTK 里 `a[download]` 的 blob 下载不会落盘 (无 download handler),
+/// 所以桌面端导出必须走原生对话框; 浏览器 (trunk serve) 仍用 anchor 下载。
+/// 返回 `Ok(None)` = 用户取消。
+#[tauri::command]
+async fn save_text_file(
+    app: tauri::AppHandle,
+    default_name: String,
+    content: String,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app
+        .dialog()
+        .file()
+        .set_file_name(&default_name)
+        .add_filter("GPX", &["gpx"])
+        .blocking_save_file();
+    let Some(path) = picked else {
+        return Ok(None);
+    };
+    let path = path
+        .into_path()
+        .map_err(|error| format!("保存路径无效: {error}"))?;
+    std::fs::write(&path, content).map_err(|error| format!("写入失败: {error}"))?;
+    Ok(Some(path.display().to_string()))
+}
+
 /// 运行时状态目录: `RUNST_HOME` → `~/.runst` (session/devices/face 的默认根)。
 fn runst_dir() -> PathBuf {
     std::env::var_os("RUNST_HOME")
@@ -64,7 +92,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![greet])
+        .invoke_handler(tauri::generate_handler![greet, save_text_file])
         .setup(|_app| {
             // adb 单一解析链失败 → 显式中止 (GUI 离开 adb 无法工作)
             let adb = Arc::new(
