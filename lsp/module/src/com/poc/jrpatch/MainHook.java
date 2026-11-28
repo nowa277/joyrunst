@@ -171,13 +171,25 @@ public class MainHook implements IXposedHookLoadPackage {
         // 11) 写侧堵源头 (v10): app 侧解包 parcel 时框架会调 setIsFromMockProvider(true)/
         //     setMock(true) 打标记 —— 实参强制 false, 字段里就真的没有 mock 标记。
         //     读侧 getter (hook 3/4) 继续兜底; API 36 起 setIsFromMockProvider 移出公开面,
-        //     运行时反射查找找不到就跳过 (字段直读场景由 v11 出口重写兜)。
+        //     运行时反射查找找不到就跳过 (字段直读场景由 11b Parcel 出口清位兜)。
+        final java.util.concurrent.atomic.AtomicBoolean strippedOnce =
+                new java.util.concurrent.atomic.AtomicBoolean();
         try {
             XposedHelpers.findAndHookMethod(Location.class, "setIsFromMockProvider",
                     boolean.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    param.args[0] = Boolean.FALSE;
+                    if (Boolean.TRUE.equals(param.args[0])) {
+                        param.args[0] = Boolean.FALSE;
+                        if (strippedOnce.compareAndSet(false, true)) {
+                            Location loc = (Location) param.thisObject;
+                            JrLog.w("mock_selftest: STRIPPED(setIsFromMockProvider) provider="
+                                    + (loc != null ? loc.getProvider() : "?")
+                                    + " arg=true->false");
+                        }
+                    } else {
+                        param.args[0] = Boolean.FALSE;
+                    }
                 }
             });
             XposedBridge.log(TAG + ": hook setIsFromMockProvider ok");
@@ -189,7 +201,17 @@ public class MainHook implements IXposedHookLoadPackage {
                     boolean.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    param.args[0] = Boolean.FALSE;
+                    if (Boolean.TRUE.equals(param.args[0])) {
+                        param.args[0] = Boolean.FALSE;
+                        if (strippedOnce.compareAndSet(false, true)) {
+                            Location loc = (Location) param.thisObject;
+                            JrLog.w("mock_selftest: STRIPPED(setMock) provider="
+                                    + (loc != null ? loc.getProvider() : "?")
+                                    + " arg=true->false");
+                        }
+                    } else {
+                        param.args[0] = Boolean.FALSE;
+                    }
                 }
             });
             XposedBridge.log(TAG + ": hook setMock ok");
@@ -201,7 +223,14 @@ public class MainHook implements IXposedHookLoadPackage {
         //      Android 12-16 (API 31-36) 的 Location.CREATOR.createFromParcel 直接读
         //      mFieldsMask 进字段而不一定走 setMock(), 在反序列化出口立即调 setMock(false)
         //      并清 extras.mockLocation, 让底层字段/JNI/二次序列化均彻底无 mock 标记。
+        //      首次捕获到带 mock 位的点被抹除时写一条自检日志到 jrpatch.log (桌面端 View log 可见)。
         try {
+            java.lang.reflect.Field maskFieldRef = null;
+            try {
+                maskFieldRef = Location.class.getDeclaredField("mFieldsMask");
+                maskFieldRef.setAccessible(true);
+            } catch (Throwable ignored) { }
+            final java.lang.reflect.Field maskField = maskFieldRef;
             XposedHelpers.findAndHookMethod(Location.CREATOR.getClass(), "createFromParcel",
                     android.os.Parcel.class, new XC_MethodHook() {
                 @Override
@@ -209,6 +238,10 @@ public class MainHook implements IXposedHookLoadPackage {
                     Object res = param.getResult();
                     if (!(res instanceof Location)) return;
                     Location loc = (Location) res;
+                    int maskBefore = -1;
+                    if (maskField != null) {
+                        try { maskBefore = maskField.getInt(loc); } catch (Throwable ignored) { }
+                    }
                     try {
                         XposedHelpers.callMethod(loc, "setMock", false);
                     } catch (Throwable ignored) {
@@ -216,14 +249,37 @@ public class MainHook implements IXposedHookLoadPackage {
                             XposedHelpers.callMethod(loc, "setIsFromMockProvider", false);
                         } catch (Throwable ignored2) { }
                     }
+                    int maskAfter = -1;
+                    if (maskField != null) {
+                        try { maskAfter = maskField.getInt(loc); } catch (Throwable ignored) { }
+                    }
+                    boolean extrasHadMock = false;
                     try {
                         android.os.Bundle ex = loc.getExtras();
                         if (ex != null && ex.containsKey("mockLocation")) {
+                            extrasHadMock = true;
                             android.os.Bundle clean = new android.os.Bundle(ex);
                             clean.remove("mockLocation");
                             loc.setExtras(clean);
                         }
                     } catch (Throwable ignored) { }
+                    boolean wasMock = (maskBefore != -1 && maskAfter != -1 && maskBefore != maskAfter)
+                            || extrasHadMock;
+                    if (wasMock && strippedOnce.compareAndSet(false, true)) {
+                        boolean afterFromMock = loc.isFromMockProvider();
+                        boolean afterMock = false;
+                        try {
+                            afterMock = Boolean.TRUE.equals(XposedHelpers.callMethod(loc, "isMock"));
+                        } catch (Throwable ignored) { }
+                        android.os.Bundle exAfter = loc.getExtras();
+                        boolean afterExtrasMock = exAfter != null && exAfter.containsKey("mockLocation");
+                        JrLog.w("mock_selftest: STRIPPED(createFromParcel) provider=" + loc.getProvider()
+                                + " mask=0x" + Integer.toHexString(maskBefore)
+                                + "->0x" + Integer.toHexString(maskAfter)
+                                + " isFromMock=" + afterFromMock
+                                + " isMock=" + afterMock
+                                + " extrasMock=" + afterExtrasMock);
+                    }
                 }
             });
             XposedBridge.log(TAG + ": hook Location.CREATOR.createFromParcel ok");
