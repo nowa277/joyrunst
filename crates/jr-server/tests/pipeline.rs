@@ -1,5 +1,5 @@
-//! M3 一键流水线/设备运维/启动恢复集成测试
-//! — MockSpawner + `Adb::from_path("/nonexistent")`, 无真机/真 adb。
+//! One-click pipeline, device ops, and startup recovery integration tests
+//! (`MockSpawner` + nonexistent ADB, no real device).
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -12,13 +12,13 @@ use jr_engine::{ChannelMode, ChannelSpawner, Fleet, WatchdogPolicy, mock::MockSp
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-/// 默认 Host 头 (security_layer 只放行 localhost/127.0.0.1)。
+/// Default `Host` header (`security_layer` allows only `localhost` / `127.0.0.1`).
 const HOST: &str = "127.0.0.1:8765";
 
-/// 合法两点路线 (间距 > 0.1 m)。
+/// Valid two-point route (spacing > 0.1 m).
 const VALID_ROUTE: &str = r#"{"points":[{"lat":31.0,"lng":121.0},{"lat":31.01,"lng":121.01}]}"#;
 
-/// 测试 fixture — router + 临时状态目录。
+/// Test fixture pairing the router with a temp state dir.
 struct TestApp {
     router: axum::Router,
     _dir: tempfile::TempDir,
@@ -32,12 +32,12 @@ impl std::ops::Deref for TestApp {
     }
 }
 
-/// 无恢复台账的普通 app。
+/// Standard test app with no recovery ledger.
 fn app() -> TestApp {
     build_app(None)
 }
 
-/// 预写 `<state_dir>/fleet.json` 的 app (启动恢复用例)。
+/// Test app pre-seeded with `<state_dir>/fleet.json` for startup recovery tests.
 fn app_with_fleet_json(contents: &str) -> TestApp {
     build_app(Some(contents))
 }
@@ -57,7 +57,7 @@ fn build_app(recovery: Option<&str>) -> TestApp {
         Some(state_dir),
         WatchdogPolicy::default(),
     );
-    // AppState::new 会 spawn 启动恢复任务 — 必须在 tokio runtime 内调用。
+    // `AppState::new` spawns startup recovery — must run inside a tokio runtime.
     let state = jr_server::AppState::new(
         fleet,
         adb,
@@ -104,14 +104,14 @@ async fn post_json(app: &axum::Router, path: &str, body: &str) -> (StatusCode, V
     send(app, request).await
 }
 
-/// 通过 fleet 端点建立 mock 会话。
+/// Connects a mock session via `/api/fleet/connect`.
 async fn connect(app: &axum::Router, key: &str) {
     let body = json!({ "platform": "android", "udid": key }).to_string();
     let (status, value) = post_json(app, "/api/fleet/connect", &body).await;
     assert_eq!(status, StatusCode::OK, "connect {key}: {value}");
 }
 
-/// 建会话并载入路线, 停在 ready。
+/// Connects a session and loads a valid route, leaving it in `ready` state.
 async fn ready_with_route(app: &axum::Router, key: &str) {
     connect(app, key).await;
     let path = format!("/api/fleet/{key}/route");
@@ -119,7 +119,7 @@ async fn ready_with_route(app: &axum::Router, key: &str) {
     assert_eq!(status, StatusCode::OK, "route {key}: {value}");
 }
 
-/// 步骤数组中是否含指定名字且 ok 的步骤。
+/// Returns true if `steps` contains an entry with the given `step` name.
 fn has_step(body: &Value, name: &str) -> bool {
     body["steps"]
         .as_array()
@@ -128,7 +128,7 @@ fn has_step(body: &Value, name: &str) -> bool {
         .any(|step| step["step"] == name)
 }
 
-/// 取指定步骤的 JSON 对象 (不存在时为 Null, 便于断言输出完整 body)。
+/// Finds the step JSON object by name (or `Value::Null` for diagnostic assertions).
 fn step_state(body: &Value, name: &str) -> Value {
     body["steps"]
         .as_array()
@@ -221,7 +221,7 @@ async fn stop_pipeline_playing_requires_confirm_then_disconnects() {
     assert!(has_step(&body, "pause"), "pause step missing: {body}");
     assert!(has_step(&body, "stop"), "stop step missing: {body}");
 
-    // disconnect 后会话已从 fleet 移除。
+    // Session is removed from the fleet after disconnect.
     let (status, body) = get_json(&app, "/api/fleet").await;
     assert_eq!(status, StatusCode::OK);
     assert!(
@@ -277,7 +277,7 @@ async fn startup_restores_saved_session_and_guard() {
     .to_string();
     let app = app_with_fleet_json(&fleet_json);
 
-    // 恢复任务是 tokio::spawn 的 best-effort 任务 — 轮询至多 2s。
+    // Startup recovery runs asynchronously via `tokio::spawn` — poll up to 2 s.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     loop {
         let (status, body) = get_json(&app, "/api/fleet").await;

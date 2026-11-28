@@ -1,22 +1,23 @@
-//! jr-adb 测试: devices -l 解析 / 状态解析 / 错误分类 / detect 探测链。
-//! 全部走 `std::env::temp_dir` 下按 进程 id + 计数器 命名的唯一假 adb 脚本 (sh),
-//! 不触真机、不依赖系统 adb。
+//! Unit tests for jr-adb: `devices -l` parsing, state mapping, error classification, and detection chain.
+//! All tests use unique per-test POSIX shell scripts under `std::env::temp_dir` (PID + counter)
+//! with no real device or system `adb` dependency.
 //!
-//! 所有涉及 写脚本/派生子进程/改环境变量 的测试都用 [`TEST_LOCK`] 串行化:
-//! 并行 fork 会把别的线程正打开写fd 的脚本文件继承进子进程 (posix_spawn 不清
-//! 外部 fd), exec 该脚本时触发 ETXTBSY; 临时伪造的 PATH 也会漏进并发子进程。
+//! Tests that write scripts, spawn children, or mutate env vars serialize on [`TEST_LOCK`]:
+//! concurrent forks can inherit an open write fd from another thread writing a script
+//! (`posix_spawn` does not close foreign fds without `O_CLOEXEC`), triggering `ETXTBSY` on exec,
+//! and mutated `PATH` values would leak into concurrent children.
 
 use super::*;
 use std::ffi::{OsStr, OsString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-// ---- 假 adb 基建 ----
+// ---- Fake adb test harness ----
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
-/// 串行化所有会写文件/派生进程/改环境的测试 (理由见模块文档)。
-/// 用 tokio 的异步锁: guard 需跨 await 持有, std 版会触发 await_holding_lock。
+/// Serializes tests that write executables, spawn children, or mutate process env (see module doc).
+/// Uses `tokio::sync::Mutex` so the guard can be held across `.await` without triggering `await_holding_lock`.
 static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn unique_temp_path(name: &str) -> PathBuf {
@@ -33,7 +34,7 @@ fn make_executable(path: &std::path::Path) {
     }
 }
 
-/// 唯一临时路径 guard: drop 时尽力删除 (文件或目录)。
+/// Unique temporary path guard; best-effort cleanup of file or directory on drop.
 struct TempPath(PathBuf);
 
 impl TempPath {
@@ -54,7 +55,7 @@ impl Drop for TempPath {
     }
 }
 
-/// 假 adb: 一个按测试需求回显/退码的 sh 脚本 (只用 builtin, 不依赖 PATH 上的外部命令)。
+/// Fake `adb` implemented as a POSIX `/bin/sh` script using builtins only (independent of `PATH`).
 struct TempScript(TempPath);
 
 impl TempScript {
@@ -75,7 +76,7 @@ impl TempScript {
     }
 }
 
-/// 在 `path` 处落地一个可执行占位文件 (detect 探测用, 只要求 is_file)。
+/// Plants a stub executable at `path` for `Adb::detect` probing (requires `is_file`).
 fn plant_file(path: &std::path::Path) {
     std::fs::create_dir_all(path.parent().expect("planted path has parent"))
         .expect("create fake adb dir");
@@ -83,10 +84,10 @@ fn plant_file(path: &std::path::Path) {
     make_executable(path);
 }
 
-// ---- 环境变量基建 (仅 detect 系测试使用; 调用方必须已持有 test_guard) ----
+// ---- Environment variable helpers (detect tests only; caller must hold TEST_LOCK) ----
 
 fn set_env_var(key: &str, value: Option<&OsStr>) {
-    // SAFETY: 进程级全局环境; 调用方持有 TEST_LOCK, with_env 作用域结束恢复原值。
+    // SAFETY: Caller holds TEST_LOCK to serialize process-wide env mutations; with_env restores prior values.
     unsafe {
         match value {
             Some(v) => std::env::set_var(key, v),
@@ -95,7 +96,7 @@ fn set_env_var(key: &str, value: Option<&OsStr>) {
     }
 }
 
-/// 在已串行化的作用域内替换环境变量后执行 `f`, 结束时恢复原值。
+/// Temporarily overrides process environment variables while running `f`, restoring prior values on exit.
 fn with_env(vars: &[(&str, Option<&str>)], f: impl FnOnce()) {
     let saved: Vec<(&str, Option<OsString>)> = vars
         .iter()
@@ -110,7 +111,7 @@ fn with_env(vars: &[(&str, Option<&str>)], f: impl FnOnce()) {
     }
 }
 
-// ---- run / run_split 原始层 ----
+// ---- Raw execution layer (run / run_split) ----
 
 #[tokio::test]
 async fn run_merges_streams_and_exit_code() {
@@ -211,7 +212,7 @@ async fn run_reports_spawn_error_for_missing_executable() {
     assert!(matches!(err, Error::Spawn(_)), "got {err:?}");
 }
 
-// ---- devices 解析 ----
+// ---- devices parsing ----
 
 #[tokio::test]
 async fn devices_parses_rows_skips_header_and_blank() {
@@ -380,7 +381,7 @@ async fn connect_wifi_accepts_already_connected() {
     );
 }
 
-// ---- restart_server 自愈序列 ----
+// ---- restart_server recovery sequence ----
 
 #[tokio::test]
 async fn restart_server_kill_then_start_with_pause() {
@@ -404,7 +405,7 @@ async fn restart_server_kill_then_start_with_pause() {
     );
 }
 
-// ---- is_error 嗅探 (纯逻辑, 全分支, 不派生进程) ----
+// ---- is_error classification (pure logic, all branches, no subprocess) ----
 
 #[test]
 fn run_output_is_error_table() {
@@ -430,7 +431,7 @@ fn run_output_is_error_table() {
     }
 }
 
-// ---- 未来 Send 钉死 (watch 通道跨任务持有) ----
+// ---- Compile-time Send bounds (required for tasks spawned across watch channels) ----
 
 #[test]
 fn futures_are_send() {
@@ -445,7 +446,7 @@ fn futures_are_send() {
     check(adb.restart_server());
 }
 
-// ---- detect 探测链 (env → PATH → ~/.local/bin) ----
+// ---- detect probe chain (env -> PATH -> ~/.local/bin) ----
 
 #[tokio::test]
 async fn detect_env_var_wins() {
@@ -469,7 +470,7 @@ async fn detect_probes_path_dirs() {
     let _guard = TEST_LOCK.lock().await;
     let dir = TempPath::unique("detect-path");
     plant_file(&dir.path().join("adb"));
-    // PATH 首位放伪造目录; 保留系统目录, 让任何漏出的子进程仍能找到 shell 工具。
+    // Prepend fake dir to PATH while preserving system dirs so stray children still resolve shell tools.
     let fake_path = format!(
         "{}:/usr/bin:/bin",
         dir.path().to_str().expect("utf8 temp path")

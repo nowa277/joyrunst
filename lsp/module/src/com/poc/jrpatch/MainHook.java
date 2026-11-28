@@ -10,24 +10,26 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
- * 悦跑世界 mock 放行模块 (LSPatch 内嵌)
+ * Embedded LSPatch Xposed module for JoyRun mock-location passthrough and
+ * anti-detection hardening.
  *
- * smali 依据 (dec_v2):
- *  - com/amap/flutter/location/AMapLocationClientImpl.smali: setLocationOption 硬编码 setMockEnable(false)
- *  - com/amap/api/col/3sl/f.smali: !isMockEnable 且 fix 为 mock -> 计数>4 -> errorCode(15)
- *      "GpsLocation has been mocked!#1501" + 坐标清零
- *  - com/amap/api/col/3sl/u.smali:338: Reflect.invokeMethod(loc,"isFromMockProvider") 反射读取
- *      (ArtMethod hook 对反射同样生效)
- *  - smali_classes2/k/a.smali: security_plus 检测链:
- *      AppOps.checkOp("android:mock_location") + getLastKnownLocation().isFromMockProvider()
+ * Reverse-engineering notes (dec_v2 smali):
+ *  - com/amap/flutter/location/AMapLocationClientImpl.smali: hardcodes setMockEnable(false)
+ *  - com/amap/api/col/3sl/f.smali: when !isMockEnable and >4 consecutive mock fixes arrive,
+ *      emits errorCode(15) "GpsLocation has been mocked!#1501" and zeroes coordinates
+ *  - com/amap/api/col/3sl/u.smali:338: calls Reflect.invokeMethod(loc, "isFromMockProvider")
+ *      (ART method hooks intercept reflective invocation as well)
+ *  - smali_classes2/k/a.smali: security_plus chain checks AppOps.checkOp("android:mock_location")
+ *      and getLastKnownLocation().isFromMockProvider()
  *
- * v10 防检测加固 (调研: 看雪 thread-293280 + MockLocationDetector + FakeLoc):
- *  - 写侧堵源头: mock 标记由 system_server 打进 parcel, app 侧解包走
- *      setIsFromMockProvider/setMock -> 实参强制 false, 字段里真的没有标记
- *      (getters 只骗 Java 直调, 骗不了字段直读/JNI/序列化)
- *  - extras 清洗: getExtras() 去掉 "mockLocation" key (通用检测器必查项)
- *  - 强制 GPS-only: 高德多源评分 (gps vs 自有 LBS/WiFi基站查库) 会丢注入坐标,
- *      setLocationMode 一律 Device_Sensors (开关 jramap_gps_only, 默认 1, 改后需重启 app)
+ * v10+ hardening:
+ *  - Write-side scrub: force setIsFromMockProvider/setMock arguments to false and strip
+ *      mFieldsMask at Parcel.createFromParcel exit so direct field reads, JNI, and
+ *      re-serialization never observe a mock bit.
+ *  - Extras scrub: remove "mockLocation" from Location.getExtras() copies.
+ *  - Forced GPS-only mode: pin AMapLocationClientOption.setLocationMode to Device_Sensors
+ *      so AMap's LBS/Wi-Fi multi-source scorer cannot outrank injected GPS fixes
+ *      (controlled by jramap_gps_only, default 1; takes effect on restart).
  */
 public class MainHook implements IXposedHookLoadPackage {
     private static final String TAG = "JRPatch";
@@ -40,14 +42,14 @@ public class MainHook implements IXposedHookLoadPackage {
         XposedBridge.log(TAG + ": injected into " + lpp.packageName);
         ClassLoader cl = lpp.classLoader;
 
-        // 0) 日志: logcat + app 外部私有目录文件双通道 (尽早, 后面 hook 都走它)
+        // 0) Dual-sink logger (install first so downstream hooks can log to file).
         try {
             JrLog.install(cl);
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": JrLog install FAIL: " + t);
         }
 
-        // 1) AMapLocationClientOption.setMockEnable(false) -> 参数改为 true
+        // 1) AMapLocationClientOption.setMockEnable(false) -> force argument to true.
         try {
             XposedHelpers.findAndHookMethod(AMAP_OPT, cl, "setMockEnable",
                     boolean.class, new XC_MethodHook() {
@@ -61,7 +63,7 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": setMockEnable hook FAIL: " + t);
         }
 
-        // 2) isMockEnable() -> 永远 true (引擎 3sl/f 的放行开关)
+        // 2) isMockEnable() -> always true (passthrough gate in AMap engine 3sl/f).
         try {
             XposedHelpers.findAndHookMethod(AMAP_OPT, cl, "isMockEnable",
                     new XC_MethodHook() {
@@ -75,7 +77,7 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": isMockEnable hook FAIL: " + t);
         }
 
-        // 3) Location.isFromMockProvider() -> false (覆盖直调 + AMap 反射 + security_plus)
+        // 3) Location.isFromMockProvider() -> false (covers direct calls, AMap reflection, and security_plus).
         try {
             XposedHelpers.findAndHookMethod(Location.class, "isFromMockProvider",
                     new XC_MethodHook() {
@@ -89,7 +91,7 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": isFromMockProvider hook FAIL: " + t);
         }
 
-        // 4) API 31+: Location.isMock() -> false
+        // 4) API 31+: Location.isMock() -> false.
         try {
             XposedHelpers.findAndHookMethod(Location.class, "isMock",
                     new XC_MethodHook() {
@@ -101,9 +103,9 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": hook isMock ok");
         } catch (Throwable ignored) { }
 
-        // 5) AppOpsManager 全族方法 -> mock_location 一律非 allowed (v10.2 补齐 API 29+/30+ 新接口)
-        //    checkOp (已废弃) / checkOpNoThrow / unsafeCheckOp / unsafeCheckOpNoThrow /
-        //    noteOp / noteOpNoThrow (3 参 + API 30+ 5 参)
+        // 5) AppOpsManager family -> report mock_location as non-allowed across API 29+/30+ overloads:
+        //    checkOp (deprecated), checkOpNoThrow, unsafeCheckOp, unsafeCheckOpNoThrow,
+        //    and noteOp / noteOpNoThrow (3-arg and API 30+ 5-arg).
         XC_MethodHook mockOpHook = new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
@@ -134,7 +136,7 @@ public class MainHook implements IXposedHookLoadPackage {
         }
         XposedBridge.log(TAG + ": hook AppOpsManager (" + appOpsOk + " overloads) ok");
 
-        // 5b) Settings.Secure.mock_location 兜底 (旧检测路径 -> "0" / 0)
+        // 5b) Settings.Secure.mock_location fallback (legacy detection path -> "0" / 0).
         try {
             XposedHelpers.findAndHookMethod(android.provider.Settings.Secure.class, "getString",
                     android.content.ContentResolver.class, String.class, new XC_MethodHook() {
@@ -168,10 +170,10 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": Settings.Secure mock_location hook skip: " + t);
         }
 
-        // 11) 写侧堵源头 (v10): app 侧解包 parcel 时框架会调 setIsFromMockProvider(true)/
-        //     setMock(true) 打标记 —— 实参强制 false, 字段里就真的没有 mock 标记。
-        //     读侧 getter (hook 3/4) 继续兜底; API 36 起 setIsFromMockProvider 移出公开面,
-        //     运行时反射查找找不到就跳过 (字段直读场景由 11b Parcel 出口清位兜)。
+        // 11) Write-side scrub (v10): force setIsFromMockProvider/setMock arguments to false
+        //     so the mock bit is never written to the underlying Location field. Read-side
+        //     getters (hooks 3/4) remain as defense in depth. API 36 removed
+        //     setIsFromMockProvider from public surface; hook 11b covers Parcel exit.
         final java.util.concurrent.atomic.AtomicBoolean strippedOnce =
                 new java.util.concurrent.atomic.AtomicBoolean();
         try {
@@ -219,11 +221,10 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": setMock hook skip: " + t);
         }
 
-        // 11b) Parcel 解包出口抹除 mFieldsMask mock 位 (v10.2):
-        //      Android 12-16 (API 31-36) 的 Location.CREATOR.createFromParcel 直接读
-        //      mFieldsMask 进字段而不一定走 setMock(), 在反序列化出口立即调 setMock(false)
-        //      并清 extras.mockLocation, 让底层字段/JNI/二次序列化均彻底无 mock 标记。
-        //      首次捕获到带 mock 位的点被抹除时写一条自检日志到 jrpatch.log (桌面端 View log 可见)。
+        // 11b) Parcel exit scrub (v10.2): on Android 12-16 (API 31-36),
+        //      Location.CREATOR.createFromParcel populates mFieldsMask directly without
+        //      calling setMock(). Clear via setMock(false) and strip extras.mockLocation
+        //      immediately after unparceling, logging the first observed scrub to jrpatch.log.
         try {
             java.lang.reflect.Field maskFieldRef = null;
             try {
@@ -287,8 +288,8 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": Location.CREATOR hook skip: " + t);
         }
 
-        // 12) extras 清洗 (v10): 通用检测器第 3 项会读 getExtras().getBoolean("mockLocation")
-        //     (MockLocationDetector)。返回去掉该 key 的副本, 不动原 bundle。
+        // 12) Extras scrub (v10): return a defensive copy with "mockLocation" removed
+        //     (checked by generic MockLocationDetector implementations).
         try {
             XposedHelpers.findAndHookMethod(Location.class, "getExtras",
                     new XC_MethodHook() {
@@ -309,10 +310,9 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": getExtras hook skip: " + t);
         }
 
-        // 13) 强制 GPS-only (v10): 高德 GPS/LBS 多源并存、逐通道评分, LBS 恒定真实坐标,
-        //     一旦评分输给它注入就被丢弃 (看雪帖 "距离不动" 的根因)。
-        //     setLocationMode 一律改 Device_Sensors, 让 app 只消费注入的 GPS。
-        //     开关 jramap_gps_only (默认 1); 无 Context 时按默认强制。
+        // 13) Force GPS-only mode (v10): AMap fuses GPS with its own LBS/Wi-Fi lookup;
+        //     if LBS outscores injected GPS, distance freezes. Pin setLocationMode to
+        //     Device_Sensors (jramap_gps_only, default 1; defaults on if Context unavailable).
         try {
             Class<?> mode = XposedHelpers.findClass(
                     "com.amap.api.location.AMapLocationClientOption$AMapLocationMode", cl);
@@ -340,10 +340,10 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": setLocationMode hook skip: " + t);
         }
 
-        // 14) 海拔兜底 (v10.1): 真机实测 vivo `cmd location` 不支持 --altitude,
-        //     testprovider 通道交付的 Location 无海拔 (getAltitude()=NaN), 服务端会
-        //     收到整列缺失/0。只兜「无海拔」的点: 真实海拔原样透传; terrainM 按坐标
-        //     取值, 与 settings 通道 (GpsFeed) 的海拔口径完全一致 (同址同高)。
+        // 14) Altitude fallback (v10.1): some ROMs (e.g., vivo) omit --altitude support
+        //     in `cmd location`, producing NaN altitude on the testprovider channel.
+        //     Synthesize terrainM() only when getAltitude() is NaN so real elevation
+        //     passes through untouched and both channels share identical elevation.
         try {
             final java.util.concurrent.atomic.AtomicBoolean once =
                     new java.util.concurrent.atomic.AtomicBoolean();
@@ -370,26 +370,26 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": getAltitude hook skip: " + t);
         }
 
-        // 6) 计步合成 (v2): L0.c sink 接管 + L0.b 真实事件屏蔽, settings global 调参
+        // 6) Synthetic pedometer (v2): hijack L0.c EventSinks and conditionally suppress L0.b.
         StepHook.install(cl);
 
-        // 7) 人脸校验图片顶替 (v4): takePicture 不走相机, 直接回预置 jpg 路径
+        // 7) Face-verification substitution (v4): short-circuit camera capture to staged JPEG.
         FaceHook.install(cl);
 
-        // 8) 进程内 GPS 注入 (v5): 华为等无 ADB test-provider 的 ROM 靠这条
-        //    (默认关闭 jrgps_feed=0, 与 ADB 注入路线互斥)
+        // 8) In-process GPS feeder (v5): fallback for ROMs without ADB test-provider
+        //    (jrgps_feed=0 by default; mutually exclusive with ADB test-provider injection).
         GpsFeed.install();
 
-        // 9) 设备标识诊断 (v8): jrdiag=1 时导出 shared_prefs 到外部目录
+        // 9) Device-ID diagnostics (v8): dump shared_prefs to external files when jrdiag=1.
         Diag.install();
 
-        // 10) 设备标识可控 (v9): 覆盖 ANDROID_ID, 免重装换账号
+        // 10) Controllable ANDROID_ID (v9): override per-app device ID without reinstall.
         DeviceHook.install(cl);
 
         JrLog.w("module v10.2 loaded");
     }
 
-    /** jramap_gps_only 开关 (默认 1): 高德只走 GPS 通道, 掐断自有 LBS 多源评分 */
+    /** jramap_gps_only flag (default 1): restrict AMap to GPS-only to bypass LBS scoring. */
     private static volatile Boolean gpsOnly;
     private static boolean gpsOnlyEnabled() {
         Boolean v = gpsOnly;

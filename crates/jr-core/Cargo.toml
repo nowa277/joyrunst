@@ -1,6 +1,6 @@
 [package]
 name = "jr-core"
-description = "纯逻辑内核: 点/路线/运动学/GPX 解析 (对照 RS motion.py + gpx.py 行为)"
+description = "Pure kinematics core: points, routes, motion simulation, and GPX parsing (reference-matched to motion.py and gpx.py)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ lints.workspace = true
 
 [dependencies]
 serde = { workspace = true }
-# float_roundtrip: golden fixtures 依赖逐位精确的 f64 解析 (默认解析可差 1 ulp)。
+# float_roundtrip: golden fixtures require bit-exact f64 parsing (default parser may drift by 1 ulp).
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror = { workspace = true }
 roxmltree = { workspace = true }

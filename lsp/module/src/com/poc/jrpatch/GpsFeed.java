@@ -9,30 +9,28 @@ import android.os.SystemClock;
 import android.provider.Settings;
 
 /**
- * 进程内 GPS 注入 (模块 v5) — 给不支持 ADB test-provider 的 ROM 用 (华为 EMUI 等)
+ * In-process GPS feeder (module v5) for ROMs lacking ADB test-provider support
+ * (e.g., Huawei EMUI where `cmd location providers add-test-provider` returns
+ * "No shell command implementation").
  *
- * 背景:
- *   Route Studio 走的是 `cmd location providers add-test-provider gps` 这条 ADB 通道,
- *   华为 EMUI 直接回 "No shell command implementation", 整条链断。
+ * Mechanism:
+ *   AOSP LocationManagerService stores mock providers in a separate mMockProviders
+ *   table isolated from real hardware providers. Once the target package holds
+ *   `appops set <pkg> android:mock_location allow`, it can register a test provider
+ *   for "gps" directly from inside the app process without root.
  *
- * 原理:
- *   AOSP LocationManagerService 里 mock provider 存在独立的 mMockProviders 表,
- *   与真实 provider 表互不冲突 -> 只要调用方有 android:mock_location appop,
- *   就能 addTestProvider("gps") 覆盖真实 GPS (这是免 root 假定位 App 的标准做法)。
- *   模块跑在 app 进程里, 只要 `appops set <pkg> android:mock_location allow` 就成立。
+ * Feed input:
+ *   Settings.Global.jrpos = "lat,lon[,accuracy]" (written by host over ADB).
  *
- * 数据源:
- *   Settings.Global.jrpos = "lat,lon[,accuracy]"  (PC 侧 adb 写入, ~40ms 一次)
+ * Control switch (default off to avoid colliding with the ADB test-provider channel):
+ *   jrgps_feed  1/0  master switch (default 0)
  *
- * 开关 (默认关, 避免和 vivo 那台的 ADB 注入打架):
- *   jrgps_feed  1/0   总开关 (默认 0)
- *
- * 说明:
- *   注入的 Location 天生带 mock 标记 -> 已被 MainHook 的
- *   isFromMockProvider()/isMock() 钩子统一改回 false;
- *   v10 起注入点补 satellites extras + bearing (运动学连续性)。
- *   v10.1 起海拔由 setAltitude(10.0) 改为 terrainM() 坐标地形 (同址同高) —
- *   恒定海拔是服务端最易抓的机器特征 (count(distinct altitude)=1)。
+ * Notes:
+ *   Injected fixes carry the system mock flag, which MainHook clears on both the
+ *   Parcel/setter write path and getter read path.
+ *   v10+: populates satellite extras and kinematic bearing.
+ *   v10.1+: replaces constant altitude with spatially coherent terrainM() so
+ *   revisited coordinates report consistent elevation without flat-altitude fingerprints.
  */
 public final class GpsFeed {
     private static final String TAG = "JRPatch";
@@ -83,7 +81,7 @@ public final class GpsFeed {
                 continue;
             }
 
-            // 关掉时释放 mock provider, 否则残留的 [mock] provider 会一直顶替真实 GPS
+            // Tear down mock providers when disabled so stale entries do not shadow real GPS.
             if (!on) {
                 if (wasOn || gpsReady || netReady) {
                     release();
@@ -97,7 +95,7 @@ public final class GpsFeed {
 
             long now = SystemClock.elapsedRealtime();
             boolean changed = !raw.equals(lastRaw);
-            // 参数没变也要按秒刷新时间戳, 否则 app 判定 GPS 过期
+            // Refresh timestamps at least once per second so the app does not treat static fixes as stale.
             if (!changed && now - lastInject < 1000L) continue;
             lastRaw = raw;
 
@@ -110,7 +108,7 @@ public final class GpsFeed {
         }
     }
 
-    /** 拆掉自己注册的 mock provider, 把 GPS 交还给真实硬件 */
+    /** Unregister our test providers and return GPS ownership to real hardware. */
     private static void release() {
         LocationManager m = lm;
         if (m == null) return;
@@ -120,7 +118,7 @@ public final class GpsFeed {
                 m.removeTestProvider(name);
                 JrLog.w("gpsfeed: removeTestProvider " + name + " ok");
             } catch (IllegalArgumentException e) {
-                // 本来就不是 mock provider -> 已经干净
+                // Not registered as a mock provider; already clean.
             } catch (Throwable t) {
                 JrLog.w("gpsfeed: removeTestProvider " + name + " err " + t);
             }
@@ -165,9 +163,8 @@ public final class GpsFeed {
             loc.setAccuracy((float) acc);
             loc.setTime(nowMs);
             loc.setElapsedRealtimeNanos(nowNs);
-            // v10: 卫星数补齐 — 看雪 thread-293280: 卫星数参与高德 mock 判定,
-            // 注入点不带 extras 时 getExtras().getInt("satellites") = 0 很扎眼。
-            // 数量 8..12 每分钟缓变, 模拟真实星座可见数波动。
+            // v10: populate satellite extras; AMap mock heuristics flag fixes where
+            // getExtras().getInt("satellites") == 0. Drift slowly across 8..12 per minute.
             try {
                 android.os.Bundle ex = new android.os.Bundle();
                 int sats = 8 + (int) ((nowMs / 60000L) % 5L);
@@ -187,7 +184,7 @@ public final class GpsFeed {
                 }
             }
             try {
-                // v10.1: 动态海拔 — 坐标地形 + GPS 垂直噪声 (MainHook getAltitude 兜底共用)
+                // v10.1: spatially coherent terrain elevation + GPS vertical noise (shared with MainHook.getAltitude).
                 loc.setAltitude(terrainM(lat, lon, nowMs));
             } catch (Throwable ignored) { }
 
@@ -214,7 +211,7 @@ public final class GpsFeed {
 
     private static boolean ensureProvider(LocationManager m, String name) {
         try {
-            // 已存在同名 mock provider 会抛 IllegalArgumentException -> 视为就绪
+            // IllegalArgumentException means a mock provider with this name already exists; treat as ready.
             m.addTestProvider(name, false, true, false, false, true, true, true,
                     Criteria.POWER_LOW, Criteria.ACCURACY_FINE);
             JrLog.w("gpsfeed: addTestProvider " + name + " ok");
@@ -249,10 +246,10 @@ public final class GpsFeed {
     }
 
     /**
-     * v10.1: 动态海拔 — 由经纬度推平滑地形起伏 (米): 同一坐标恒得同一高程
-     * (与运动学一致, 服务端 cross-check 过得了), 幅值 ~±42m 校区缓坡尺度;
-     * 叠加分钟级缓变垂直噪声 (真实 GPS 的海平面拟合抖动 ±2m)。
-     * GpsFeed 注入与 MainHook getAltitude 兜底共用, 两通道海拔口径一致。
+     * Synthesizes smooth deterministic terrain elevation (meters) from (lat, lon)
+     * at campus-slope amplitude (~+/-42m) plus slow ~+/-2m vertical GPS noise.
+     * Shared between GpsFeed injection and MainHook.getAltitude so both channels
+     * report identical elevation for the same coordinate.
      */
     static double terrainM(double lat, double lon, long nowMs) {
         double x = lon * 111320.0, y = lat * 110540.0;
@@ -263,7 +260,7 @@ public final class GpsFeed {
         return h + 1.8 * Math.sin(nowMs / 47000.0) + 0.9 * Math.sin(nowMs / 9100.0);
     }
 
-    /** v10: 初始航向角 (0-360, 正北起顺时针), 与 setSpeed 配合保持运动学连续 */
+    /** Initial compass bearing (0..360 deg clockwise from true north) paired with speed for kinematic continuity. */
     private static double bearingDeg(double lat1, double lon1, double lat2, double lon2) {
         double p1 = Math.toRadians(lat1), p2 = Math.toRadians(lat2);
         double dl = Math.toRadians(lon2 - lon1);

@@ -1,4 +1,4 @@
-//! Fleet (多设备所有权) 与看门狗测试 — MockSpawner, 无设备。
+//! Multi-device `Fleet` ownership and watchdog recovery tests using `MockSpawner`.
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -74,7 +74,7 @@ async fn duplicate_session_is_structurally_rejected() {
         .connect(t.clone(), AndroidOptions::default())
         .await
         .expect("first connect");
-    // pitfalls #R8: 同一目标的第二个会话结构性拒绝
+    // Structural single-owner guarantee: a second session for the same target is rejected.
     let err = match fleet.connect(t.clone(), AndroidOptions::default()).await {
         Err(e) => e,
         Ok(_) => panic!("duplicate session must be rejected"),
@@ -100,7 +100,7 @@ async fn two_devices_run_in_parallel() {
     h1.call(|r| Command::Start { reply: r })
         .await
         .expect("start a");
-    // b 保持独立会话, 同样可开跑
+    // Second device runs in an independent session concurrently.
     h2.call(|r| Command::Start { reply: r })
         .await
         .expect("start b");
@@ -111,7 +111,7 @@ async fn two_devices_run_in_parallel() {
             .iter()
             .all(|s| s.status.state == jr_engine::State::Playing)
     );
-    // 活动会话 = 最近一次成功连接
+    // Active session tracks the most recently connected key.
     assert_eq!(fleet.active_key().as_deref(), Some(k2.as_str()));
 }
 
@@ -125,7 +125,7 @@ async fn disconnect_is_idempotent_and_removes_session() {
     fleet.disconnect(&k).await.expect("disconnect");
     assert!(fleet.sessions().is_empty());
     assert_eq!(fleet.active_key(), None, "活动 key 已清");
-    // 幂等
+    // Disconnect is idempotent.
     fleet.disconnect(&k).await.expect("disconnect again");
 }
 
@@ -140,10 +140,10 @@ async fn playing_device_blocks_prepare() {
     h.call(|r| Command::Start { reply: r })
         .await
         .expect("start");
-    // main.py:195-202 语义: playing 设备的预置被冲突检查拒绝
+    // Playing devices must reject prepare operations that would clear `jrgps_feed`.
     let conflict = fleet.playing_conflict("dev-a").expect("playing conflict");
     assert!(conflict.contains("预置会清 jrgps_feed"));
-    // 停止后不再冲突
+    // Stopping playback clears the conflict.
     h.call(|r| Command::Stop { reply: r }).await.expect("stop");
     assert!(fleet.playing_conflict("dev-a").is_none());
 }
@@ -161,8 +161,8 @@ async fn watchdog_auto_recovers_injection_after_failure() {
         .expect("start");
     assert_eq!(h.status().state, jr_engine::State::Playing);
 
-    // 注入故障 → tick 置 error → 看门狗预算内自动重连;
-    // 故障在重连成功前解除 → 重连+start 后应持续 playing (D8 方案 A)
+    // Inject fault -> tick transitions to Error -> watchdog reconnects within retry budget;
+    // clearing the fault before retry finishes should restore Playing state.
     probe.set_fail(true);
     let mut saw_error = false;
     for _ in 0..50 {
@@ -173,7 +173,7 @@ async fn watchdog_auto_recovers_injection_after_failure() {
         }
     }
     assert!(saw_error, "注入故障应把会话推入 error");
-    probe.set_fail(false); // 看门狗 2s 退避期间解除故障
+    probe.set_fail(false); // Clear fault during the watchdog's 2 s backoff.
     let mut healed = false;
     for _ in 0..60 {
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -207,7 +207,7 @@ async fn fleet_persistence_and_recovery_candidates() {
         .await
         .expect("connect");
     fleet.set_guard(&k, true);
-    // 台账落盘: 会话 + 守卫标志
+    // Ledger persisted: includes session entry and guard flag.
     let text = std::fs::read_to_string(dir.join("fleet.json")).expect("fleet.json");
     assert!(text.contains("dev-a"), "台账内容: {text}");
     assert!(text.contains("\"guard\": true"), "守卫标志: {text}");
@@ -216,18 +216,18 @@ async fn fleet_persistence_and_recovery_candidates() {
         std::fs::read_to_string(dir.join("fleet.json")).expect("fleet.json after disconnect");
     assert!(!text.contains("dev-a"), "断开后应清空: {text}");
 
-    // 重建 Fleet: recovery 候选可取且只能取一次
+    // Rebuilding Fleet exposes recovery candidates exactly once.
     let _ = fleet
         .connect(Target::Udid("dev-b".into()), AndroidOptions::default())
         .await
         .expect("connect b");
-    drop(fleet); // 模拟进程退出 (台账保留)
+    drop(fleet); // Simulate process exit while retaining the ledger on disk.
     let fleet2 = make();
     let candidates = fleet2.take_recovery_candidates();
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].key, "dev-b");
     assert!(fleet2.take_recovery_candidates().is_empty(), "候选只取一次");
-    // 恢复 = 用候选目标重连
+    // Recovery reconnects using the persisted target.
     let (recovered, _h) = fleet2
         .connect(candidates[0].target.to_target(), AndroidOptions::default())
         .await

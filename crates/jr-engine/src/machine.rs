@@ -1,12 +1,14 @@
-//! 单设备播放状态机 — 复刻 `reference/mockrunning/src/ios_location_controller/playback.py`。
+//! Single-device playback state machine.
 //!
-//! 结构: 命令 actor (mpsc) 持有设备通道并串行处理动作; 20ms tick 推进播放;
-//! 状态快照经 `watch` 发布 (HTTP 层读快照, 不排队 — 对应 RS 把 status 放在锁外)。
-//! 转移语义与 playback.py:112-256 逐条对齐, 包括:
-//! - playing/paused 时 route → 400 "Stop playback before replacing the route"
-//! - playing 时 settings → 400 "Pause before changing parameters" (paused 允许)
-//! - tick 的 `dt = min(pending, 2*interval)` 不补射语义
-//! - 非 ValueError 类错误 → state=error (playback.py:222-226)
+//! Architecture: an `mpsc` actor exclusively owns the device channel and serializes commands; a
+//! 20 ms tick drives playback; status snapshots publish over a `watch` channel so HTTP readers
+//! never contend with commands.
+//!
+//! Transition invariants:
+//! - Replacing the route while playing or paused fails with `Invalid` (`"Stop playback before replacing the route"`).
+//! - Updating settings while playing fails with `Invalid` (`"Pause before changing parameters"`); allowed while paused.
+//! - Tick advancement clamps `dt = min(pending, 2 * interval)` to prevent catch-up bursts.
+//! - Non-`Invalid` errors transition the machine to [`State::Error`].
 
 use std::{
     collections::HashMap,
@@ -27,12 +29,12 @@ use crate::{
     Target, channel::AndroidOptions,
 };
 
-/// tick 周期 — playback.py:231 (`sleep(.02)`)。
+/// Playback loop tick period (20 ms).
 const TICK: Duration = Duration::from_millis(20);
-/// `getprop ro.serialno` 探测超时 — 发现循环里每个新 udid 一次。
+/// Timeout for probing `getprop ro.serialno` once per newly discovered UDID.
 const SERIAL_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// 播放状态 — 与 RS status.state 枚举一致 (**含 completed**, briefing 曾漏列)。
+/// Playback state machine states (including `Completed`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Idle,
@@ -65,7 +67,7 @@ impl Serialize for State {
     }
 }
 
-/// 状态机动作 (RS `_action` 的每个分支)。
+/// Commands accepted by [`DeviceActor`].
 pub enum Command {
     Connect {
         target: Target,
@@ -102,7 +104,7 @@ pub enum Command {
     },
 }
 
-/// RS status 路线段 (playback.py:88)。
+/// Route metadata included in status snapshots.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RouteInfo {
     pub name: String,
@@ -110,7 +112,7 @@ pub struct RouteInfo {
 }
 
 impl Status {
-    /// watch 通道占位快照 (actor 启动后立即被真实快照覆盖)。
+    /// Initial placeholder snapshot for the `watch` channel, overwritten immediately on actor startup.
     fn placeholder() -> Self {
         Self {
             state: State::Idle,
@@ -136,8 +138,8 @@ impl Status {
     }
 }
 
-/// 状态快照 — playback.py:83-94 字段对齐; `real_current`/`wda_error` 为 Android
-/// 恒 null 字段, 由 HTTP 层补齐为 null (engine 不携带)。
+/// Status snapshot published by [`DeviceActor`].
+/// Android-always-null fields (`real_current`, `wda_error`) are injected by the HTTP layer.
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
     pub state: State,
@@ -158,21 +160,21 @@ pub struct Status {
     pub laps: u64,
 }
 
-/// 设备发现 (playback.py:258-275): 每 3s `adb devices -l`, 结果与错误分开暴露,
-/// 只进 status — 不断连、不断开。
+/// Background ADB device discovery: polls `adb devices -l` every 3 s and exposes results and
+/// errors independently for status snapshots without affecting active sessions.
 #[derive(Clone)]
 pub struct Discovery {
     devices: Arc<Mutex<Vec<DeviceInfo>>>,
     error: Arc<Mutex<Option<String>>>,
-    /// 无线调试 mDNS 服务 (配对/连接候选) — 独立于 devices 的 advisory 通道。
+    /// Advisory mDNS wireless-debugging services (pairing/connect candidates).
     wifi: Arc<Mutex<Vec<jr_adb::MdnsService>>>,
-    /// udid → 物理序列号缓存 (`get-serialno`, 每 udid 只解析一次)。
-    /// 用于把 IP/mDNS 条目合并成同一物理设备。
+    /// Transport UDID -> physical hardware serial cache (resolved once per UDID) for merging
+    /// USB/IP/mDNS entries belonging to the same physical device.
     serials: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl Discovery {
-    /// 不启动任何任务的空发现 (单元测试用)。
+    /// Creates an inert discovery instance without spawning background tasks (for unit tests).
     #[must_use]
     pub fn offline() -> Self {
         Self {
@@ -183,7 +185,7 @@ impl Discovery {
         }
     }
 
-    /// 启动发现任务。立即执行一轮再进入 3s 周期。
+    /// Spawns the background discovery loop (runs immediately, then every 3 s).
     #[must_use]
     pub fn spawn(adb: Arc<Adb>) -> Self {
         let this = Self {
@@ -204,8 +206,8 @@ impl Discovery {
                 ticker.tick().await;
                 match adb2.devices().await {
                     Ok(list) => {
-                        // 每个 udid 只解析一次物理序列号 (失败下轮重试);
-                        // IP/mDNS 条目靠它合并成同一台设备。
+                        // Resolve each UDID's physical serial once (retrying on future ticks if
+                        // lookup fails) so IP/mDNS entries map back to the physical device.
                         for device in &list {
                             let known = serials
                                 .lock()
@@ -229,7 +231,7 @@ impl Discovery {
                             Some(format!("Android: {e}"));
                     }
                 }
-                // mDNS 无线调试服务 (advisory; 失败保持空表, 不影响 devices/error)
+                // Advisory mDNS wireless-debugging poll; failures leave the cached list untouched.
                 if let Ok(services) = adb2.mdns_services().await {
                     *wifi.lock().expect("discovery wifi lock poisoned") = services;
                 }
@@ -238,7 +240,7 @@ impl Discovery {
         this
     }
 
-    /// udid 的物理序列号 (缓存未命中返回 None, 下轮发现会补上)。
+    /// Returns the cached physical serial for `udid`, or `None` if not yet resolved.
     #[must_use]
     pub fn serial_of(&self, udid: &str) -> Option<String> {
         self.serials
@@ -248,9 +250,9 @@ impl Discovery {
             .cloned()
     }
 
-    /// 登记表用的物理序列号: getprop/get-serialno 缓存优先; IP 型 udid
-    /// 解析失败时经 mDNS 服务 (name↔address) 反查 — 服务名内嵌物理序列号。
-    /// USB 序列号原样返回。
+    /// Resolves the physical serial used by the device registry: prefers the `getprop`/`get-serialno`
+    /// cache, falls back to matching IP-based UDIDs against mDNS service names, and returns USB
+    /// serials as-is.
     #[must_use]
     pub fn registry_serial_of(&self, udid: &str) -> Option<String> {
         if let Some(serial) = self.serial_of(udid)
@@ -271,7 +273,7 @@ impl Discovery {
         Some(udid.to_owned())
     }
 
-    /// 最近一轮发现的设备。
+    /// Returns the most recently discovered device list.
     #[must_use]
     pub fn devices(&self) -> Vec<DeviceInfo> {
         self.devices
@@ -280,7 +282,7 @@ impl Discovery {
             .clone()
     }
 
-    /// 最近一轮发现的错误 (RS discovery_error, 前缀 "Android: ")。
+    /// Returns the latest discovery error (prefixed with `"Android: "`), if any.
     #[must_use]
     pub fn error(&self) -> Option<String> {
         self.error
@@ -289,7 +291,7 @@ impl Discovery {
             .clone()
     }
 
-    /// 无线调试 mDNS 服务 (配对/连接候选; 每 3s 刷新, 失败保持空表)。
+    /// Returns cached mDNS wireless-debugging services (refreshed every 3 s).
     #[must_use]
     pub fn wifi_services(&self) -> Vec<jr_adb::MdnsService> {
         self.wifi
@@ -299,9 +301,9 @@ impl Discovery {
     }
 }
 
-/// 解析 udid 的物理序列号: `getprop ro.serialno` / `ro.boot.serialno` 优先
-/// (WiFi 传输下 `get-serialno` 只回显传输地址, 无法用于合并 IP/mDNS 孪生条目),
-/// 失败回落 `get-serialno`。
+/// Resolves the physical serial for `udid`: tries `getprop ro.serialno` / `ro.boot.serialno`
+/// first because `adb get-serialno` echoes the transport address over Wi-Fi, then falls back
+/// to `get-serialno`.
 async fn resolve_physical_serial(adb: &Adb, udid: &str) -> Option<String> {
     for prop in ["ro.serialno", "ro.boot.serialno"] {
         if let Ok(value) = adb
@@ -324,7 +326,7 @@ async fn resolve_physical_serial(adb: &Adb, udid: &str) -> Option<String> {
     })
 }
 
-/// `adb-<serial>-<suffix>._adb-tls-connect._tcp` 这类 mDNS 服务名 → 物理序列号。
+/// Extracts the physical serial from an mDNS name like `adb-<serial>-<suffix>._adb-tls-connect._tcp`.
 fn mdns_name_serial(name: &str) -> Option<String> {
     let rest = name.strip_prefix("adb-")?;
     let body = rest.split("._adb").next()?;
@@ -333,7 +335,7 @@ fn mdns_name_serial(name: &str) -> Option<String> {
     (!serial.is_empty()).then(|| serial.to_owned())
 }
 
-/// 状态机句柄 — HTTP 层唯一入口。
+/// Cloneable handle to a running [`DeviceActor`].
 #[derive(Clone)]
 pub struct Handle {
     tx: mpsc::Sender<Command>,
@@ -342,11 +344,10 @@ pub struct Handle {
 }
 
 impl Handle {
-    /// 提交动作并等待完成 — RS `call()` 语义 (playback.py:72-78):
-    /// 总超时 [`CALL_TIMEOUT`], 超时消息与 RS 一致。
+    /// Submits a command to the actor and awaits its result within [`CALL_TIMEOUT`].
     ///
     /// # Errors
-    /// 动作失败原样返回; actor 停止或超时返回 [`EngineError::Channel`]。
+    /// Propagates the command error, or returns [`EngineError::Channel`] if the actor stopped or timed out.
     pub async fn call(
         &self,
         make: impl FnOnce(oneshot::Sender<Result<(), EngineError>>) -> Command,
@@ -367,41 +368,40 @@ impl Handle {
         }
     }
 
-    /// 当前状态快照 (不排队, 对应 RS 锁外 status)。
+    /// Returns the latest status snapshot without queueing behind pending commands.
     #[must_use]
     pub fn status(&self) -> Status {
         self.status_rx.borrow().clone()
     }
 
-    /// 设备发现结果。
+    /// Returns the latest discovered devices.
     #[must_use]
     pub fn devices(&self) -> Vec<DeviceInfo> {
         self.discovery.devices()
     }
 
-    /// 设备发现错误。
+    /// Returns the latest discovery error.
     #[must_use]
     pub fn discovery_error(&self) -> Option<String> {
         self.discovery.error()
     }
 
-    /// 订阅状态变化 (GUI 推送用)。
+    /// Subscribes to status snapshot updates.
     #[must_use]
     pub fn subscribe_status(&self) -> watch::Receiver<Status> {
         self.status_rx.clone()
     }
 }
 
-/// 状态机 actor 入口。
+/// Entrypoint for spawning a single-device playback actor.
 pub struct DeviceActor;
 
 impl DeviceActor {
-    /// 启动 actor。`state_path` 提供 RS session 文件兼容持久化
-    /// (`~/.runst/session.json`, 格式与 RS `~/.ios-location-controller/session-*.json`
-    /// 一致, 可互相种子)。
+    /// Spawns the playback actor. When `state_path` is provided, persists route/settings/progress
+    /// in a JSON format compatible with legacy session files.
     ///
     /// # Panics
-    /// 必须在 tokio runtime 上下文中调用 (内部 `tokio::spawn` 与发现任务)。
+    /// Must be called within a Tokio runtime context.
     #[must_use]
     pub fn spawn(
         spawner: Arc<dyn crate::ChannelSpawner>,
@@ -444,7 +444,7 @@ impl DeviceActor {
     }
 }
 
-/// actor 内部状态 — playback.py `PlaybackController.__init__` 字段集。
+/// Internal actor state for a single device playback session.
 struct Machine {
     spawner: Arc<dyn crate::ChannelSpawner>,
     adb: Arc<Adb>,
@@ -461,16 +461,16 @@ struct Machine {
     pending: f64,
     last_tick: Instant,
     last_save: Instant,
-    /// 从 session 文件恢复的播放进度 (仅进程重启后使用)。
+    /// Restored playback progress loaded from disk (consumed on first successful start after restart).
     restore: Option<PlaybackRestore>,
-    /// 运行期拟真层 (精度游走 + 减速带); start 时随 motion 创建, 种子 = random_seed。
+    /// Runtime realism layer (accuracy walk + pace dips); created per run from `random_seed`.
     realism: Option<Realism>,
     error: Option<String>,
     status_tx: watch::Sender<Status>,
     discovery: Discovery,
 }
 
-/// session 文件中的播放快照 — 进程重启后从该进度续跑。
+/// Persisted playback progress used to resume mid-route after process restart.
 #[derive(Debug, Clone, Copy, Default)]
 struct PlaybackRestore {
     distance: f64,
@@ -493,8 +493,8 @@ impl Machine {
         }
     }
 
-    /// 统一收尾: 成功清 error; 失败记 error 且非 Invalid 类 → error 态
-    /// (playback.py:221-226); 发布快照; 回复调用方。
+    /// Finalizes a command: clears `error` on success, records `error` and faults to [`State::Error`]
+    /// on non-`Invalid` failures, publishes the new snapshot, and sends the reply.
     async fn finish(
         &mut self,
         result: Result<(), EngineError>,
@@ -567,7 +567,7 @@ impl Machine {
         }
     }
 
-    /// playback.py:150-181。
+    /// Connects the device channel (no-op if already connected) and sends the initial route point.
     async fn connect(
         &mut self,
         target: Target,
@@ -590,11 +590,11 @@ impl Machine {
             .await;
             match spawned {
                 Ok(Ok(mut device)) => {
-                    // feed 衍生不变量: connect 成功即 arm (settings 通道写 jrgps_feed=1,
-                    // 对应 RS _connect_via_app; testprovider 通道为无操作)
+                    // Invariant: arm immediately on connect (`jrgps_feed=1` on settings;
+                    // ensures test providers on testprovider).
                     device.arm().await?;
                     self.device = Some(device);
-                    // RS playback.py:172: 优先通道实际 serial (自动选机时为探测值)
+                    // Prefer the channel's resolved serial (differs from target when auto-selecting).
                     let resolved = self
                         .device
                         .as_ref()
@@ -617,14 +617,14 @@ impl Machine {
             }
         }
         if !self.points.is_empty() {
-            // playback.py:179-180 — route 语义 = set_route_point (force=false)
+            // Send initial route point with route semantics (`force = false`).
             self.send(self.points[0], true).await?;
         }
         self.state = State::Ready;
         Ok(())
     }
 
-    /// playback.py:117-126。
+    /// Validates and replaces the active route.
     async fn set_route(&mut self, points: Vec<Point>, name: String) -> Result<(), EngineError> {
         if self.state == State::Playing || self.state == State::Paused {
             return Err(EngineError::Invalid(
@@ -648,7 +648,7 @@ impl Machine {
         Ok(())
     }
 
-    /// playback.py:127-138。
+    /// Clears the active route and device injection state.
     async fn clear_route(&mut self) -> Result<(), EngineError> {
         if let Some(device) = self.device.as_mut() {
             tokio::time::timeout(CLEAR_TIMEOUT, device.clear())
@@ -671,7 +671,7 @@ impl Machine {
         Ok(())
     }
 
-    /// playback.py:139-145。paused 允许改参数 (只挡 playing)。
+    /// Updates playback settings (allowed while paused; blocked while playing).
     async fn set_settings(&mut self, settings: Settings) -> Result<(), EngineError> {
         if self.state == State::Playing {
             return Err(EngineError::Invalid(
@@ -688,7 +688,7 @@ impl Machine {
         Ok(())
     }
 
-    /// playback.py:182-191 + pitfalls #R7 结构性修复: start 幂等 re-arm feed。
+    /// Starts or resumes playback, idempotently re-arming the channel feed.
     async fn start(&mut self) -> Result<(), EngineError> {
         if self.device.is_none() || self.points.is_empty() {
             return Err(EngineError::Invalid(
@@ -698,10 +698,9 @@ impl Machine {
         if self.state != State::Playing {
             if self.state != State::Paused {
                 let settings = self.settings;
-                // P1 (审查遗留 sess_437be5a4): restore 是 Copy — 先用它构造 motion 并
-                // 试发首点, send+arm 都成功后再 take(); 任一失败则保留 restore,
-                // 下次 start 从同一进度续跑 (旧实现先 take, send/arm 失败时进度随
-                // 局部 motion 丢弃, 下次 start 回到起点)。
+                // `PlaybackRestore` is `Copy`: keep `self.restore` intact until both initial
+                // `send` and `arm` succeed so a transient failure does not lose resume progress
+                // and snap the next start back to the route origin.
                 let restore = self.restore;
                 let mut motion = match restore {
                     Some(saved) => Motion::resume(
@@ -713,28 +712,27 @@ impl Machine {
                     ),
                     None => Motion::new(&self.points, &settings),
                 };
-                // dt=0 取恢复后的当前位置; 新路线则等价于 points[0]。
-                // 不能无条件发 points[0], 否则重启续跑会瞬间跳回起点。
+                // Advance by `dt = 0` to sample the resumed coordinate (equals `points[0]` for
+                // fresh runs); unconditionally sending `points[0]` would jump resumed runs back.
                 let launch = motion.advance(0.0, &settings).point;
                 self.send(launch, true).await?;
                 self.motion = Some(motion);
-                // 新跑重建拟真层: 同 seed 同轨迹 (可复现), seed 每跑随机 (pipeline)。
+                // Create a fresh realism layer per run so identical seeds reproduce identical trajectories.
                 self.realism = Some(Realism::new(settings.random_seed));
             }
-            // paused→resume 且拟真层随进程重启丢失时按当前 seed 重建。
+            // Rebuild realism after a process restart if resuming from Paused without an instance.
             if self.realism.is_none() {
                 let settings = self.settings;
                 self.realism = Some(Realism::new(settings.random_seed));
             }
             self.pending = 0.0;
             self.last_tick = Instant::now();
-            // feed 衍生于状态机: 任何 start 都保证 feed=1 (仅 settings 通道实际写);
-            // paused→resume 与 fresh start 两路都幂等重挂 (MagicOS 拆 provider 后恢复)。
+            // Feed invariant: every start/resume idempotently re-arms the channel (`jrgps_feed=1`
+            // on settings; re-registers stripped test providers on testprovider).
             if let Some(device) = self.device.as_mut() {
                 device.arm().await?;
             }
-            // P1: 仅当 send+arm 都成功才消耗 restore (paused 恢复本无 restore 可消耗);
-            // 任一失败则 restore 保留, 下次 start 从同一进度续跑。
+            // Consume restored progress only after both `send` and `arm` succeed.
             self.restore = None;
             self.state = State::Playing;
             self.last_save = Instant::now();
@@ -743,7 +741,7 @@ impl Machine {
         Ok(())
     }
 
-    /// playback.py:206-212。stop 先置 ready, clear 失败才落 error (RS 顺序)。
+    /// Stops playback: resets state to Ready/Idle first, then clears the device (faulting on error).
     async fn stop(&mut self) -> Result<(), EngineError> {
         self.state = if self.device.is_some() {
             State::Ready
@@ -764,7 +762,7 @@ impl Machine {
         Ok(())
     }
 
-    /// playback.py:213-218 + _close_device (103-110)。
+    /// Disconnects and tears down the active channel.
     async fn disconnect(&mut self) -> Result<(), EngineError> {
         self.state = State::Idle;
         if let Some(mut device) = self.device.take() {
@@ -781,7 +779,7 @@ impl Machine {
         Ok(())
     }
 
-    /// playback.py:192-201。
+    /// Teleports the device to a manual coordinate while not playing.
     async fn position(&mut self, point: Point) -> Result<(), EngineError> {
         if self.state == State::Playing {
             return Err(EngineError::Invalid(
@@ -800,9 +798,9 @@ impl Machine {
         Ok(())
     }
 
-    /// playback.py:96-101 — 发送一个点, 成功才更新 current。
+    /// Injects a single point within [`SEND_TIMEOUT`], updating `current` only when actually sent.
     async fn send(&mut self, point: Point, route: bool) -> Result<(), EngineError> {
-        // 拟真精度: 时间锚定播放经过秒数; 无拟真层 (手动点位等) 用中性因子 1.0。
+        // Anchor realism accuracy to playback elapsed seconds; manual positioning uses neutral 1.0.
         let t = self.motion.as_ref().map_or(0.0, Motion::elapsed);
         let accuracy_factor = self.realism.as_mut().map_or(1.0, |r| r.accuracy_factor(t));
         let Some(device) = self.device.as_mut() else {
@@ -824,8 +822,8 @@ impl Machine {
         Ok(())
     }
 
-    /// playback.py:229-256 — 20ms tick; `dt = min(pending, 2*interval)` 不补射;
-    /// 发送失败 → error 态 + 尽力关设备。
+    /// 20 ms playback tick: clamps `dt = min(pending, 2 * interval)` to avoid catch-up bursts;
+    /// send failures fault to [`State::Error`] and tear down the device best-effort.
     async fn tick(&mut self) {
         let now = Instant::now();
         let delta = now.duration_since(self.last_tick).as_secs_f64();
@@ -844,8 +842,8 @@ impl Machine {
         let Some(motion) = self.motion.as_mut() else {
             return;
         };
-        // 减速带 (realism): 带内按 sin² 钟形压低基准配速, 速度与里程推进同步下降,
-        // UI 读数与注入数据一致; 带外 factor 恒 1.0, 不复制 settings。
+        // Apply realism pace dips via a sin^2 bell curve so displayed speed and injected distance
+        // stay consistent; outside a dip `speed_factor == 1.0` avoids mutating settings.
         let speed_factor = self
             .realism
             .as_mut()
@@ -872,7 +870,7 @@ impl Machine {
         } else if done {
             self.state = State::Completed;
         }
-        // 秒级快照: 进程被杀后最多丢 ~1s 进度, 重启从当前位置续跑。
+        // Persist progress at ~1 Hz so an abrupt kill loses at most ~1 s of route progress.
         if now.duration_since(self.last_save).as_secs_f64() >= 1.0 {
             self.last_save = now;
             let _ = self.save();
@@ -880,12 +878,12 @@ impl Machine {
         self.publish();
     }
 
-    /// 构建并发布状态快照 (playback.py:83-94)。
+    /// Builds and broadcasts the current [`Status`] snapshot.
     fn publish(&self) {
         let motion = self.motion.as_ref();
         let total_m = match motion {
             Some(m) => m.total(),
-            // RS: 无 motion 时按当前路线+设置即时估算 (playback.py:93)
+            // Estimate total route length on the fly before a `Motion` instance exists.
             None if !self.points.is_empty() => Motion::new(&self.points, &self.settings).total(),
             None => 0.0,
         };
@@ -913,7 +911,7 @@ impl Machine {
         let _ = self.status_tx.send(status);
     }
 
-    /// RS session 文件加载 (playback.py:42-52) — 失败不致命, 记 error。
+    /// Loads saved session state on startup; failures are non-fatal and recorded in `self.error`.
     fn load_state(&mut self) {
         let Some(path) = &self.state_path else {
             return;
@@ -938,7 +936,7 @@ impl Machine {
                     .collect::<Result<_, String>>()?;
                 let points = route_points(&points).map_err(|e| e.to_string())?;
                 let name = data["name"].as_str().unwrap_or("Route");
-                // 可选字段: 兼容旧 RS session 文件 (无 playback 时从起点开始)。
+                // Optional field for compatibility with legacy session files (missing means start at origin).
                 let playback = data.get("playback").and_then(|value| {
                     let distance = value.get("distance")?.as_f64()?;
                     let elapsed = value.get("elapsed")?.as_f64()?;
@@ -971,7 +969,7 @@ impl Machine {
         }
     }
 
-    /// RS session 文件原子写 (playback.py:54-59): tmp → replace。
+    /// Atomically persists session state via write-temp + rename.
     fn save(&self) -> Result<(), EngineError> {
         let Some(path) = &self.state_path else {
             return Ok(());
@@ -1010,8 +1008,8 @@ impl Machine {
     }
 }
 
-/// RS: `str(name)[:120]` (playback.py:50, 121) — 无 trim、空串保持空串;
-/// 缺名回落 "Route" 由 HTTP 层在键缺失时处理 (web.py:92)。
+/// Truncates route names to 120 Unicode scalar values without trimming (empty stays empty;
+/// missing-key fallback to `"Route"` is handled by the HTTP layer).
 fn truncate_name(name: String) -> String {
     name.chars().take(120).collect()
 }

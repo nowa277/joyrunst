@@ -1,15 +1,15 @@
 [package]
 name = "app"
-description = "Tauri 2 桌面壳: 托盘窗口 + 启动 jr-server (127.0.0.1:8820)"
+description = "Tauri 2 desktop shell: native window host and managed jr-server (127.0.0.1:8820)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 lints.workspace = true
 
-# 发布二进制叫 runst (而非默认的 app): target/release/runst
+# Release binary is named joyrunst (keeping package name = "app" for `-p app` compatibility).
 [[bin]]
-name = "runst"
+name = "joyrunst"
 path = "src/main.rs"
 
 [build-dependencies]

@@ -1,10 +1,13 @@
-//! jr-registry — 设备登记事实源 (`devices.json`) 读写。
+//! Device registry (`devices.json`) reader/writer for joyrunst.
 //!
-//! 行为基准: `reference/webui/store.py` (校验/备份) 与 `reference/devices.json` (格式)。
-//! 兼容差异: mode 额外接受 `"auto"` (joyrun_new_device.sh 会写入该值, store.py 会在
-//! 下次保存时拒绝 — 这里放宽为合法值并在 connect 时探测)。
-//! 兼容差异: 备份名为 `devices.json.bak-<unix 秒>` — store.py 用 `%Y%m%d-%H%M%S`
-//! 本地时间, std 无历法且不引新依赖, 故改用 unix 秒 (unix 秒 10 位定长, 名字典序即时间序)。
+//! Behavioral baseline: `reference/webui/store.py` (validation and backup rotation) and
+//! `reference/devices.json` (on-disk schema).
+//! Intentional compatibility extensions:
+//! - `mode` additionally accepts `"auto"` (`joyrun_new_device.sh` writes it, whereas `store.py`
+//!   rejected it on subsequent saves); joyrunst probes the concrete mode at connect time.
+//! - Backup filenames use `devices.json.bak-<unix_secs>` instead of `%Y%m%d-%H%M%S` local time
+//!   to avoid calendar dependencies; 10-digit Unix timestamps keep lexicographic order equal to
+//!   chronological order.
 
 use std::collections::HashSet;
 use std::fs;
@@ -13,37 +16,37 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-/// 备份保留份数 (store.py `MAX_BACKUPS = 10`)。
+/// Maximum number of retained backup files (`store.py` `MAX_BACKUPS = 10`).
 const MAX_BACKUPS: usize = 10;
-/// 备份文件名前缀 (store.py:81)。
+/// Backup filename prefix (`store.py:81`).
 const BAK_PREFIX: &str = "devices.json.bak-";
-/// 空表 [`RegistryDoc::next_port`] 基线 (store.py:106 `default=8764`)。
+/// Baseline port for [`RegistryDoc::next_port`] on an empty registry (`store.py:106` `default=8764`).
 const PORT_BASE: u16 = 8764;
-/// 合法 mode 集合 — store.py 只认前两个, `"auto"` 为本实现的放宽值。
+/// Allowed `mode` values; `store.py` accepts only the first two, while `"auto"` is a joyrunst extension.
 const VALID_MODES: [&str; 3] = ["testprovider", "settings", "auto"];
 
-/// 登记条目 — 字段与 paceghost devices.json 一致。
+/// Single device record matching the `devices.json` schema.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceEntry {
     pub serial: String,
-    /// WiFi adb 地址 `ip:5555` (空 = 未开通)。
+    /// WiFi adb endpoint `ip:5555` (empty if unconfigured).
     #[serde(default)]
     pub wifi: String,
     #[serde(default)]
     pub port: u16,
-    /// `"testprovider" | "settings" | "auto"` (auto = connect 时探测)。
+    /// Injection mode: `"testprovider" | "settings" | "auto"` (`"auto"` probes on connect).
     #[serde(default = "default_mode")]
     pub mode: String,
-    /// 步频 (步/分), 预置写入 jrstep_cadence。
+    /// Step cadence in steps/min, written to `jrstep_cadence` during preset application.
     #[serde(default = "default_cadence")]
     pub cadence: u32,
-    /// 目标配速 km/h。
+    /// Target speed in km/h.
     #[serde(default = "default_speed")]
     pub speed_kmh: f64,
-    /// 人脸源图路径 (PC 侧)。
+    /// Host-side source image path for face presets.
     #[serde(default)]
     pub face: String,
-    /// ANDROID_ID 覆盖值 (16 hex; opt-in — 见 [`DeviceEntry::normalize_device_identity`])。
+    /// Opt-in `ANDROID_ID` override (16 hex chars; see [`DeviceEntry::plan_device_identity`]).
     #[serde(default)]
     pub jrdevice: String,
 }
@@ -58,7 +61,7 @@ fn default_speed() -> f64 {
     13.33
 }
 
-/// 登记错误 — 文本尽量对齐 store.py。
+/// Registry I/O, JSON, and validation errors (messages aligned with `store.py`).
 #[derive(Debug, thiserror::Error)]
 pub enum RegistryError {
     #[error("IO: {0}")]
@@ -70,11 +73,11 @@ pub enum RegistryError {
 }
 
 impl DeviceEntry {
-    /// 规范化单条记录 (store.py `_norm_entry`): serial 必填; port 1..=65535;
-    /// mode ∈ {testprovider, settings, auto}; wifi 缺端口自动补 `:5555`。
+    /// Trims and validates a single entry (`store.py` `_norm_entry`): requires non-empty `serial`,
+    /// `port` in `1..=65535`, `mode` in [`VALID_MODES`], and appends `:5555` to bare `wifi` hosts.
     ///
     /// # Errors
-    /// 校验失败时 [`RegistryError::Invalid`]。
+    /// Returns [`RegistryError::Invalid`] if any field fails validation.
     pub fn normalize(mut self) -> Result<Self, RegistryError> {
         self.serial = self.serial.trim().to_owned();
         self.wifi = self.wifi.trim().to_owned();
@@ -106,17 +109,18 @@ impl DeviceEntry {
         Ok(self)
     }
 
-    /// jrdevice 写策略 (pitfalls #11 固化): **已值绝不覆盖** — 仅当设备当前值为空
-    /// 且 registry 配置了才写; `jrdevice_rand` 恒归 0。
-    /// 返回 (写入动作是否成功, 诊断文本)。adb 交互由调用方注入 — 本 crate 纯数据。
+    /// Computes the `jrdevice` write policy (pitfalls #11): never overwrite an existing
+    /// device value — write only when the device value is empty/`"null"` and the registry
+    /// specifies one (`jrdevice_rand` is always forced to 0 by the executor). Pure decision
+    /// logic only; adb execution is injected by the caller.
     #[must_use]
     pub fn plan_device_identity(&self, device_current: &str) -> DeviceIdentityPlan {
-        // adbtools.py:118-119: 设备取值已 strip, 空串与 "null" 同为"未设置"。
+        // adbtools.py:118-119: device value is trimmed; both "" and "null" mean unset.
         let current = device_current.trim();
         if !current.is_empty() && current != "null" {
-            // 坑 #11: 绝不覆盖设备现值 — registry 配置与现值不一致也一样 Keep;
-            // 不一致诊断 (adbtools.py:123 "registry 配置 X 不一致, 未覆盖") 由
-            // 执行器结合 self.jrdevice 与 plan 的 current 拼装, 本 crate 纯数据。
+            // Pitfall #11: never overwrite an existing device value, even on registry mismatch.
+            // Mismatch diagnostics (adbtools.py:123) are formatted by the executor from
+            // self.jrdevice and plan.current; this crate stays pure data.
             return DeviceIdentityPlan::Keep {
                 current: current.to_owned(),
             };
@@ -132,18 +136,18 @@ impl DeviceEntry {
     }
 }
 
-/// [`DeviceEntry::plan_device_identity`] 的产出 — 执行器 (jr-preset) 照此下发 adb。
+/// Action plan emitted by [`DeviceEntry::plan_device_identity`] for the preset executor (`jr-preset`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceIdentityPlan {
-    /// 保持设备现值, 不写 jrdevice。
+    /// Preserve the existing device value without writing `jrdevice`.
     Keep { current: String },
-    /// 写 registry 配置值 (设备当前为空)。
+    /// Write the registry-configured value because the device currently has none.
     Write { value: String },
-    /// registry 未配置且设备为空 — 保持原样。
+    /// Both device and registry are unset; leave unchanged.
     Passthrough,
 }
 
-/// 登记文件句柄 — 路径 + 备份目录。
+/// Handle to a `devices.json` file and its sibling backup directory.
 #[derive(Debug, Clone)]
 pub struct Registry {
     path: PathBuf,
@@ -151,7 +155,7 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// 默认位置: `<repo>/devices.json`, 备份 `<repo>/backups/` — 与 paceghost 同布局。
+    /// Targets `path` (typically `<repo>/devices.json`) with backups under `<parent>/backups/`.
     #[must_use]
     pub fn at(path: PathBuf) -> Self {
         let backup_dir = path
@@ -161,23 +165,23 @@ impl Registry {
         Self { path, backup_dir }
     }
 
-    /// 备份目录。
+    /// Directory storing rotated registry backups.
     #[must_use]
     pub fn backup_dir(&self) -> &Path {
         &self.backup_dir
     }
 
-    /// 登记文件路径 (调用方可据此定位同目录的伴随配置, 如 `mockapps.txt`)。
+    /// Path to `devices.json` (used by callers to locate sibling configs such as `mockapps.txt`).
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// 读取并校验整表 — `_` 前缀键原样保留 (元数据), 其余键过 alias 正则
-    /// `^[a-z][a-z0-9_]*$` (store.py:14)。
+    /// Loads and validates the registry. Keys prefixed with `_` are preserved verbatim as metadata;
+    /// all other keys must match `^[a-z][a-z0-9_]*$` (`store.py:14`).
     ///
     /// # Errors
-    /// 文件/JSON/校验错误。
+    /// Returns [`RegistryError`] on I/O, JSON, or schema validation failure.
     pub fn load(&self) -> Result<RegistryDoc, RegistryError> {
         let text = fs::read_to_string(&self.path)?;
         let value: serde_json::Value = serde_json::from_str(&text)?;
@@ -210,12 +214,13 @@ impl Registry {
         Ok(doc)
     }
 
-    /// 保存整表 — 先备份 (devices.json.bak-<时间戳>, 最多留 10 份, store.py:79-85)。
+    /// Validates, backs up (`devices.json.bak-<unix_secs>`, keeping at most 10; `store.py:79-85`),
+    /// and atomically writes the registry.
     ///
     /// # Errors
-    /// 校验/备份/写入失败。
+    /// Returns [`RegistryError`] on validation, backup, serialization, or write failure.
     pub fn save(&self, doc: &RegistryDoc) -> Result<(), RegistryError> {
-        // store.py:76-77 — save 先整体 _validate, 校验不过不产生备份也不落盘。
+        // Validate the entire document up front (store.py:76-77) so failures never create backups or touch disk.
         for (alias, entry) in &doc.entries {
             if !is_ascii_lowercase_snake(alias) {
                 return Err(RegistryError::Invalid(format!(
@@ -233,7 +238,7 @@ impl Registry {
             ));
         }
 
-        // 备份 (store.py:79-85) — 名字用 unix 秒, 差异见 crate 文档。
+        // Rotate backups using Unix seconds (see crate doc for naming difference from store.py:79-85).
         fs::create_dir_all(&self.backup_dir)?;
         if self.path.exists() {
             let stamp = unix_secs();
@@ -244,7 +249,7 @@ impl Registry {
             prune_backups(&self.backup_dir)?;
         }
 
-        // 内容 = meta 原样 + entries 序列化; 末尾换行对齐 store.py 的 json.dumps(...) + "\n"。
+        // Preserve metadata keys verbatim and append trailing newline to match store.py's json.dumps(...) + "\n".
         let mut out = serde_json::Map::new();
         out.extend(doc.meta.iter().cloned());
         for (alias, entry) in &doc.entries {
@@ -253,8 +258,8 @@ impl Registry {
         let mut text = serde_json::to_string_pretty(&serde_json::Value::Object(out))?;
         text.push('\n');
 
-        // 原子写: 同目录临时文件 → rename (同文件系统保证 rename 原子性)。
-        // 无跨进程锁 — store.py 的 LOCK 仅保护其 webui 进程内线程, 并发保存由调用方串行化。
+        // Atomic same-filesystem write via sibling temp file + rename.
+        // No cross-process file lock: store.py's LOCK only guards in-process threads; callers serialize saves.
         let tmp = self
             .path
             .with_extension(format!("tmp-{}", std::process::id()));
@@ -264,16 +269,16 @@ impl Registry {
     }
 }
 
-/// 整表: alias → 条目; `_` 前缀键为元数据 (原样透传)。
+/// In-memory registry document: device entries plus `_`-prefixed passthrough metadata.
 #[derive(Debug, Clone, Default)]
 pub struct RegistryDoc {
     pub entries: Vec<(String, DeviceEntry)>,
-    /// `_` 前缀元数据键 (json 原值)。
+    /// Raw JSON values for `_`-prefixed metadata keys.
     pub meta: Vec<(String, serde_json::Value)>,
 }
 
 impl RegistryDoc {
-    /// 按 alias 取条目。
+    /// Looks up a device entry by alias.
     #[must_use]
     pub fn get(&self, alias: &str) -> Option<&DeviceEntry> {
         self.entries
@@ -282,10 +287,10 @@ impl RegistryDoc {
             .map(|(_, e)| e)
     }
 
-    /// upsert 一条 (存在则替换, 否则追加; alias 校验在此处)。
+    /// Inserts or replaces an entry after validating `alias`.
     ///
     /// # Errors
-    /// alias 非法时 [`RegistryError::Invalid`]。
+    /// Returns [`RegistryError::Invalid`] if `alias` is not lowercase ASCII snake_case.
     pub fn upsert(&mut self, alias: &str, entry: DeviceEntry) -> Result<(), RegistryError> {
         if !is_ascii_lowercase_snake(alias) {
             return Err(RegistryError::Invalid(format!(
@@ -300,7 +305,7 @@ impl RegistryDoc {
         Ok(())
     }
 
-    /// 端口占用查重 (store.py:56-58) — 返回重复端口 (若有)。
+    /// Returns the first duplicated port across entries, if any (`store.py:56-58`).
     #[must_use]
     pub fn duplicate_port(&self) -> Option<u16> {
         let mut seen = HashSet::new();
@@ -310,11 +315,11 @@ impl RegistryDoc {
             .find(|p| !seen.insert(*p))
     }
 
-    /// 下一个空闲端口 — store.py:104-109: `max(used, default=8764) + 1`。
+    /// Allocates the next port as `max(used, default=8764) + 1` (`store.py:104-109`).
     #[must_use]
     pub fn next_port(&self) -> u16 {
-        // store.py:104-109 — max+1 按定义不在 used 中 (store.py 的 while 循环不可达);
-        // 端口耗尽 (u16::MAX 已占) 时饱和返回, 实际登记表规模不可达。
+        // max + 1 cannot collide with any existing port (making store.py's while loop dead code);
+        // saturates at u16::MAX, unreachable for real registry sizes.
         self.entries
             .iter()
             .map(|(_, e)| e.port)
@@ -323,14 +328,14 @@ impl RegistryDoc {
     }
 }
 
-/// store.py:14 的 alias 正则 `^[a-z][a-z0-9_]*$` — 手写等价判断, 不引 regex 依赖。
+/// Hand-rolled equivalent of `store.py:14` `^[a-z][a-z0-9_]*$` to avoid a regex dependency.
 fn is_ascii_lowercase_snake(s: &str) -> bool {
     let mut chars = s.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// 反序列化/normalize 错误补 `[alias]` 前缀 — 对齐 store.py 报错文案。
+/// Prepends `[alias]` context to validation errors, matching `store.py` diagnostics.
 fn with_alias(alias: &str, err: RegistryError) -> RegistryError {
     match err {
         RegistryError::Invalid(msg) => RegistryError::Invalid(format!("[{alias}] {msg}")),
@@ -338,14 +343,14 @@ fn with_alias(alias: &str, err: RegistryError) -> RegistryError {
     }
 }
 
-/// 当前 unix 秒 — 备份文件名时间戳 (std 无本地历法, 见 crate 文档兼容差异)。
+/// Current Unix timestamp in seconds for backup filenames (see crate doc).
 fn unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
 }
 
-/// 按名字典序轮换备份, 只留最新 [`MAX_BACKUPS`] 份 (store.py:83-85)。
+/// Prunes backups in lexicographic order, retaining the newest [`MAX_BACKUPS`] (`store.py:83-85`).
 fn prune_backups(backup_dir: &Path) -> Result<(), RegistryError> {
     let mut baks: Vec<PathBuf> = fs::read_dir(backup_dir)?
         .filter_map(Result::ok)
@@ -358,7 +363,7 @@ fn prune_backups(backup_dir: &Path) -> Result<(), RegistryError> {
     baks.sort_unstable();
     let excess = baks.len().saturating_sub(MAX_BACKUPS);
     for old in &baks[..excess] {
-        // missing_ok=True 对齐 store.py — 列表与删除间的竞态不算失败。
+        // Ignore NotFound (matches store.py missing_ok=True) in case of a concurrent prune.
         if let Err(e) = fs::remove_file(old)
             && e.kind() != std::io::ErrorKind::NotFound
         {

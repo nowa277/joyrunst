@@ -13,28 +13,31 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
 /**
- * 人脸校验图片顶替 (模块 v4)
+ * Face-verification image substitution hook (module v4).
  *
- * 逆向依据 (smali classes5):
+ * Reverse-engineering notes (smali classes5):
  *
  *  A) io.flutter.plugins.camerax.ImageCaptureProxyApi.takePicture(ImageCapture, SystemServicesManager, Function1)
  *       File.createTempFile("CAP", ".jpg", getCacheDir())
  *       -> createImageCaptureOutputFileOptions(file)
- *       -> createOnImageSavedCallback(file, ssm, dartCallback)   // 返回 ImageCaptureProxyApi$1
+ *       -> createOnImageSavedCallback(file, ssm, dartCallback)   // returns ImageCaptureProxyApi$1
  *       -> ImageCapture.takePicture(options, executor, callback)
  *
  *  B) io.flutter.plugins.camerax.ImageCaptureProxyApi$1.onImageSaved(OutputFileResults)
- *       val$file.getAbsolutePath()  ->  ResultCompat.success(path, dartCallback)
- *     !! 参数 p1 立刻被 this.val$file 覆盖, 内容从头到尾没人读 -> 传 null 即可
+ *       val$file.getAbsolutePath() -> ResultCompat.success(path, dartCallback)
+ *     Parameter p1 (OutputFileResults) is never read; the method immediately
+ *     loads this.val$file, so passing null is safe.
  *
- *  => 完全不需要开相机: 自建临时文件写入预置 jpg, 自建 callback 对象直接回调 onImageSaved(null)
+ *  Therefore we bypass the hardware camera completely: copy the staged JPEG into
+ *  a fresh temp file in cacheDir, construct the callback via the proxy API, and
+ *  invoke onImageSaved(null) directly.
  *
  *  C) io.flutter.plugins.imagepicker.ImagePickerDelegate.takeImageWithCamera(ImageSelectionOptions, Function1)
- *       -> ResultUtilsKt.completeWithValue(callback, path)   (备用路径: 系统相机 Intent)
+ *       -> ResultUtilsKt.completeWithValue(callback, path)   (fallback system camera Intent path)
  *
- * 配置 (adb shell settings put global KEY VAL):
- *   jrface_on   1/0     总开关 (默认 1)
- *   jrface_src  路径    覆盖源图片 (默认取 app 外部私有目录 face_use.jpg)
+ * Configuration (adb shell settings put global KEY VAL):
+ *   jrface_on   1/0   master enable switch (default 1)
+ *   jrface_src  path  explicit source image override (defaults to app external files face_use.jpg)
  */
 public final class FaceHook {
     private static final String TAG = "JRPatch";
@@ -58,7 +61,7 @@ public final class FaceHook {
         appCl = cl;
         startSelfTest();
 
-        // ---- camerax: 主干路径 ----
+        // ---- camerax: primary capture path ----
         try {
             XposedHelpers.findAndHookMethod(CLS_IMG_CAPTURE, cl, "takePicture",
                     "androidx.camera.core.ImageCapture", CLS_SSM, CLS_FUNCTION1,
@@ -92,7 +95,7 @@ public final class FaceHook {
                         if (cbObj == null) { JrLog.w("face: buildCallback null"); return; }
 
                         invokeImageSaved(cbObj);
-                        param.setResult(null);   // 跳过真实相机
+                        param.setResult(null);   // Bypass real camera capture.
                         JrLog.w("face: substituted " + src.getName() + " (" + out.length()
                                 + "B) -> " + out.getName());
                     } catch (Throwable t) {
@@ -105,7 +108,7 @@ public final class FaceHook {
             JrLog.w("takePicture hook FAIL: " + t);
         }
 
-        // ---- imagepicker: 系统相机 Intent 路径 (备用) ----
+        // ---- imagepicker: system camera Intent fallback ----
         try {
             XposedHelpers.findAndHookMethod(CLS_PICKER, cl, "takeImageWithCamera",
                     "io.flutter.plugins.imagepicker.ImageSelectionOptions", CLS_FUNCTION1,
@@ -141,7 +144,7 @@ public final class FaceHook {
 
     // ------------------------------------------------------------------
 
-    /** 启动自检: 等 app context 就绪后探一次源图可用性, 结果写日志 */
+    /** Startup self-test: wait for app Context, probe source image availability, and log result. */
     private static void startSelfTest() {
         Thread t = new Thread(() -> {
             Context c = null;
@@ -218,7 +221,7 @@ public final class FaceHook {
         return extractAsset(ctx);
     }
 
-    /** 从模块 APK 自带资产解出图片到 cacheDir (免权限, 免外部文件, 重启不丢) */
+    /** Extract bundled module APK asset into cacheDir (permission-free and self-contained). */
     private static File extractAsset(Context ctx) {
         try {
             ClassLoader cl = FaceHook.class.getClassLoader();

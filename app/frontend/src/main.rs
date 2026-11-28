@@ -1,8 +1,9 @@
-//! runst 前端 (Leptos 0.8 CSR) — M2 多设备 fleet 视图。
+//! joyrunst frontend (Leptos 0.8 CSR) — multi-device fleet console.
 //!
-//! 数据面: 每 2s 轮询 `GET /api/fleet`; 控制面: `POST /api/fleet/*`。
-//! 失败语义沿用 M1: 响应含顶层 `error` 键即失败。后端不可达时保留上次数据,
-//! 顶部横幅提示并继续重试。布局美化留 M4。
+//! Data plane polls `GET /api/fleet` every 2s; control plane dispatches via
+//! `POST /api/fleet/*`. Any response containing a non-null top-level `error`
+//! key is treated as failure. When the backend is unreachable, stale fleet data
+//! stays visible under a retry banner.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -22,7 +23,7 @@ pub mod widgets;
 
 const API: &str = "http://127.0.0.1:8820";
 
-// ---------- 契约类型 (宽松解析: 未知字段忽略, 缺省字段回落) ----------
+// ---------- Contract types (lenient deserialization: ignore unknown fields, default missing) ----------
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
@@ -103,12 +104,12 @@ struct DiscoveredDevice {
     platform: String,
     #[serde(rename = "type")]
     kind: String,
-    /// 物理序列号 (`get-serialno`; 未解析完成前为空)。
+    /// Physical hardware serial (`get-serialno`; `None` until resolved).
     #[serde(default)]
     serial: Option<String>,
 }
 
-/// 登记表行 — 与 jr-registry `DeviceEntry` 对齐 (M3 起可编辑)。
+/// Device registry row — mirrors `jr-registry` `DeviceEntry`.
 #[derive(Debug, Clone, Deserialize, Default, PartialEq)]
 #[serde(default)]
 struct RegistryRow {
@@ -123,8 +124,8 @@ struct RegistryRow {
     jrdevice: String,
 }
 
-/// 登记表编辑缓冲行: 全部字段用 String 承接 input 内容, `id` 作为稳定 key
-/// (每次整表重载分配新 id, 触发输入框以新初值重建)。
+/// Editable registry buffer row: string-typed inputs keyed by monotonic `id`
+/// (full reloads allocate fresh IDs to force `<For>` inputs to reinitialize).
 #[derive(Debug, Clone, Default, PartialEq)]
 struct RegistryEditRow {
     id: u64,
@@ -178,7 +179,7 @@ impl RegistryEditRow {
     }
 }
 
-/// 一键流水线响应 — 200 `{ok, steps}` / 409 `{error, confirm_required}`。
+/// One-click pipeline response: 200 `{ok, steps}` or 409 `{error, confirm_required}`.
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 struct PipelineResult {
@@ -188,7 +189,7 @@ struct PipelineResult {
     confirm_required: Option<bool>,
 }
 
-/// `GET /api/fleet/{key}/device-log` 响应。
+/// Response payload from `GET /api/fleet/{key}/device-log`.
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 struct DeviceLog {
@@ -215,7 +216,7 @@ struct FleetData {
     guards: HashMap<String, GuardInfo>,
 }
 
-/// 无线调试 mDNS 服务 (adb mdns services)。
+/// Wireless debugging mDNS service entry (`adb mdns services`).
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 struct WifiService {
@@ -246,7 +247,7 @@ struct ImportedRoute {
     name: String,
 }
 
-/// `POST /api/search` 结果项 (最多 5 条, name ≤300 字符)。
+/// Place search hit from `POST /api/search` (capped at 5 results, name <= 300 chars).
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 struct SearchResult {
@@ -255,7 +256,7 @@ struct SearchResult {
     lng: f64,
 }
 
-// ---------- 查询辅助 ----------
+// ---------- Query helpers ----------
 
 fn find_session<'a>(fleet: &'a Option<FleetData>, key: &str) -> Option<&'a SessionInfo> {
     fleet.as_ref()?.sessions.iter().find(|s| s.key == key)
@@ -294,7 +295,7 @@ fn session_route(fleet: &Option<FleetData>, key: &str) -> String {
     }
 }
 
-#[allow(dead_code)] // guard-start/stop API 仍在, UI 已移除
+#[allow(dead_code)] // guard-start/stop API retained; UI controls removed.
 fn guard_status(fleet: &Option<FleetData>, key: &str) -> String {
     match find_guard(fleet, key) {
         Some(g) => format!(
@@ -306,11 +307,11 @@ fn guard_status(fleet: &Option<FleetData>, key: &str) -> String {
     }
 }
 
-// ---------- HTTP: 契约语义 ----------
+// ---------- HTTP: contract semantics ----------
 
 fn error_text(v: &Value) -> Option<String> {
     match v.get("error") {
-        // RS status DTO 的 error 字段无错时为 null — 不是错误。
+        // Status DTOs emit `"error": null` when healthy — not an error.
         Some(Value::Null) | None => None,
         Some(Value::String(s)) => Some(s.clone()),
         Some(other) => Some(other.to_string()),
@@ -340,8 +341,7 @@ async fn get_fleet() -> Result<FleetData, String> {
     serde_json::from_str(&text).map_err(|e| format!("Failed to parse /api/fleet: {e}"))
 }
 
-/// POST → JSON。顶层含 `error` 键即失败 (M1 post_json 语义)。
-/// 手写 base64 (wasm 侧无第三方依赖; 人脸上传需要)。
+/// Minimal base64 encoder (avoids extra wasm deps; used for face image uploads).
 fn b64(data: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
@@ -365,8 +365,9 @@ fn b64(data: &[u8]) -> String {
     out
 }
 
-/// POST → (status, JSON)。网络/解析失败视为 Err; 非 2xx 但 body 是 JSON 时
-/// 仍返回 status 供流水线识别 409 `confirm_required`。顶层 `error` 不在这里裁决。
+/// POST returning `(status, JSON)`. Transport and parse errors return `Err`;
+/// non-2xx JSON payloads still return `Ok((status, value))` so callers can
+/// inspect 409 `confirm_required` before checking top-level `error`.
 async fn post_status(path: &str, body: String) -> Result<(u16, Value), String> {
     let resp = Request::post(&format!("{API}{path}"))
         .header("Content-Type", "application/json")
@@ -390,7 +391,7 @@ async fn post_status(path: &str, body: String) -> Result<(u16, Value), String> {
     }
 }
 
-/// GET → JSON (顶层 `error` 键即失败)。
+/// GET returning JSON; rejects non-2xx responses and non-null top-level `error`.
 async fn get_value(path: &str) -> Result<Value, String> {
     let resp = Request::get(&format!("{API}{path}"))
         .send()
@@ -403,7 +404,7 @@ async fn get_value(path: &str) -> Result<Value, String> {
     }
     let value: Value = serde_json::from_str(&text).map_err(|e| {
         let snippet: String = text.chars().take(200).collect();
-        format!("响应解析失败: {e} (body: {snippet})")
+        format!("Failed to parse response: {e} (body: {snippet})")
     })?;
     if let Some(e) = error_text(&value) {
         return Err(e);
@@ -411,7 +412,7 @@ async fn get_value(path: &str) -> Result<Value, String> {
     Ok(value)
 }
 
-/// POST → JSON。顶层含 `error` 键即失败 (M1 post_json 语义)。
+/// POST returning JSON; rejects non-2xx responses and non-null top-level `error`.
 async fn post_value(path: &str, body: String) -> Result<Value, String> {
     let (status, value) = post_status(path, body).await?;
     if !(200..300).contains(&status) {
@@ -435,7 +436,7 @@ fn refresh_fleet(fleet: RwSignal<Option<FleetData>>, fleet_error: RwSignal<Optio
     });
 }
 
-#[allow(clippy::too_many_arguments)] // 信号组参数展开比打包 struct 更直观
+#[allow(clippy::too_many_arguments)] // Flat signal parameters read clearer than a wrapper struct.
 fn run_session_action(
     key: String,
     suffix: &'static str,
@@ -461,7 +462,7 @@ fn run_session_action(
     });
 }
 
-#[allow(dead_code, clippy::too_many_arguments)] // guard-start/stop API 仍在, UI 已移除
+#[allow(dead_code, clippy::too_many_arguments)] // guard-start/stop API retained; UI controls removed.
 fn run_guard_action(
     key: String,
     suffix: &'static str,
@@ -495,7 +496,7 @@ fn run_guard_action(
     });
 }
 
-/// 成功提示条 — 统一 note-ok 样式与空态隐藏 (全站 ~8 处共用)。
+/// Success banner — renders `.note-ok` when present, hidden when `None`.
 #[component]
 fn NoteOk(note: RwSignal<Option<String>>) -> impl IntoView {
     view! {
@@ -505,7 +506,7 @@ fn NoteOk(note: RwSignal<Option<String>>) -> impl IntoView {
     }
 }
 
-/// 失败提示条 — 统一 err 样式与空态隐藏。
+/// Error banner — renders `.err` when present, hidden when `None`.
 #[component]
 fn ErrNote(error: RwSignal<Option<String>>) -> impl IntoView {
     view! {
@@ -515,7 +516,7 @@ fn ErrNote(error: RwSignal<Option<String>>) -> impl IntoView {
     }
 }
 
-/// 流水线/预检步骤列表 — pipeline 与设备卡共用同一渲染 (✔/✘ + mono + detail)。
+/// Pipeline/onboard step list shared by session and device cards.
 #[component]
 fn StepList(
     steps: RwSignal<Vec<StepInfo>>,
@@ -548,8 +549,8 @@ fn StepList(
     }
 }
 
-/// 一键流水线 (run / stop-pipeline): 409 或 confirm_required → window.confirm
-/// 后带 `{confirm:true}` 重试; 结果 steps 原样展示。
+/// Dispatches a one-click pipeline (`run` / `stop-pipeline`): on 409 or
+/// `confirm_required`, prompts via `window.confirm` and retries with `{"confirm": true}`.
 fn run_pipeline(
     key: String,
     suffix: &'static str,
@@ -641,14 +642,14 @@ fn fetch_device_log(
     });
 }
 
-// ---------- Leaflet JS 桥 (map.js) ----------
+// ---------- Leaflet JS bridge (map.js) ----------
 
-/// 取 globalThis.RunstMap (map.js 挂载)。
+/// Retrieves `globalThis.RunstMap` mounted by `map.js`.
 fn map_api() -> Result<JsValue, String> {
     let api = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("RunstMap"))
-        .map_err(|e| format!("读取 RunstMap 失败: {e:?}"))?;
+        .map_err(|e| format!("Failed to read RunstMap: {e:?}"))?;
     if api.is_undefined() || api.is_null() {
-        return Err("map.js 未加载 (window.RunstMap 不存在)".to_owned());
+        return Err("map.js not loaded (window.RunstMap missing)".to_owned());
     }
     Ok(api)
 }
@@ -656,10 +657,10 @@ fn map_api() -> Result<JsValue, String> {
 fn map_function(name: &str) -> Result<(JsValue, js_sys::Function), String> {
     let api = map_api()?;
     let value = js_sys::Reflect::get(&api, &JsValue::from_str(name))
-        .map_err(|e| format!("读取 RunstMap.{name} 失败: {e:?}"))?;
+        .map_err(|e| format!("Failed to read RunstMap.{name}: {e:?}"))?;
     let function = value
         .dyn_into::<js_sys::Function>()
-        .map_err(|_| format!("RunstMap.{name} 不是函数"))?;
+        .map_err(|_| format!("RunstMap.{name} is not a function"))?;
     Ok((api, function))
 }
 
@@ -671,20 +672,21 @@ fn map_call(name: &str, args: &[JsValue]) -> Result<JsValue, String> {
     }
     function
         .apply(&api, &array)
-        .map_err(|e| format!("RunstMap.{name} 调用失败: {e:?}"))
+        .map_err(|e| format!("RunstMap.{name} call failed: {e:?}"))
 }
 
 fn map_set_route(points: &[PointData]) -> Result<(), String> {
     map_set_route_inner(points, false)
 }
 
-/// 渲染路线并缩放到可见范围 (初始化/导入/打开编辑器时用; 编辑动作不缩放)。
+/// Renders route points and fits map bounds (used on init, import, and session switch; edits preserve viewport).
 fn map_set_route_fit(points: &[PointData]) -> Result<(), String> {
     map_set_route_inner(points, true)
 }
 
 fn map_set_route_inner(points: &[PointData], fit: bool) -> Result<(), String> {
-    let encoded = serde_json::to_string(points).map_err(|e| format!("路线序列化失败: {e}"))?;
+    let encoded =
+        serde_json::to_string(points).map_err(|e| format!("Failed to serialize route: {e}"))?;
     map_call(
         "setRoute",
         &[JsValue::from_str(&encoded), JsValue::from_bool(fit)],
@@ -730,9 +732,10 @@ fn snapshot_route(points: RwSignal<Vec<PointData>>, history: RwSignal<Vec<Vec<Po
     });
 }
 
-/// 等待容器挂载后调用 RunstMap.init; 回调通过 Closure::into_js_value 交给 JS
-/// (泄漏到页面生命周期, 地图常驻页面, init 只发生一次)。最多重试 120 帧。
-#[allow(clippy::too_many_arguments)] // 信号组 + 重试计数, 打包 struct 反而绕
+/// Polls up to 120 frames for the map container to mount, then calls `RunstMap.init`.
+/// JS callbacks are intentionally leaked for the page lifetime via `into_js_value`
+/// since the map persists for the entire app session and initializes once.
+#[allow(clippy::too_many_arguments)] // Signal handles plus retry counter.
 fn init_map_when_ready(
     div_id: String,
     points: RwSignal<Vec<PointData>>,
@@ -863,13 +866,15 @@ fn init_map_when_ready(
             }
             Ok(_) => {
                 map_error.set(None);
-                // 编辑模式可能在 init 完成前就被置位 (Effect 先于延迟 init 重试),
-                // init 成功后按当前信号补一次, 否则点击加点会被 map.js 忽略。
+                // `editing` may flip before deferred init completes; re-sync mode
+                // immediately so `map.js` does not ignore subsequent point clicks.
                 map_set_mode(editing.get_untracked());
-                // 首屏/会话切换缩放到整条路线; 之后的编辑动作不打断视角。
+                // Fit initial/switched route into view; later edits keep camera steady.
                 let _ = map_set_route_fit(&points.get_untracked());
             }
-            Err(e) => map_error.set(Some(format!("初始化地图失败: {e:?} (Leaflet 是否已加载?)"))),
+            Err(e) => map_error.set(Some(format!(
+                "Failed to initialize map: {e:?} (is Leaflet loaded?)"
+            ))),
         },
         Err(e) => map_error.set(Some(e)),
     }
@@ -880,13 +885,19 @@ fn main() {
     mount_to_body(App);
 }
 
-// ---------- 顶层视图 ----------
+// ---------- Top-level view ----------
 
-/// 读取持久化主题; 缺省 dark (品牌默认)。
+/// Reads persisted theme (`joyrunst-theme`, falling back to legacy `runst-theme`); defaults to dark.
 fn read_theme() -> String {
     web_sys::window()
         .and_then(|window| window.local_storage().ok().flatten())
-        .and_then(|storage| storage.get_item("runst-theme").ok().flatten())
+        .and_then(|storage| {
+            storage
+                .get_item("joyrunst-theme")
+                .ok()
+                .flatten()
+                .or_else(|| storage.get_item("runst-theme").ok().flatten())
+        })
         .filter(|value| value == "light")
         .unwrap_or_else(|| "dark".to_owned())
 }
@@ -898,7 +909,7 @@ fn App() -> impl IntoView {
     let fleet = RwSignal::new(None::<FleetData>);
     let fleet_error = RwSignal::new(None::<String>);
 
-    // 明/暗主题 (品牌艺术字两套配色), 持久化到 localStorage; 同时写到 <html data-theme>。
+    // Sync light/dark theme to `<html data-theme>` and localStorage (dual-write keeps legacy readers compatible).
     let theme = RwSignal::new(read_theme());
     Effect::new(move |_| {
         let value = theme.get();
@@ -911,18 +922,19 @@ fn App() -> impl IntoView {
         if let Some(storage) =
             web_sys::window().and_then(|window| window.local_storage().ok().flatten())
         {
+            let _ = storage.set_item("joyrunst-theme", &value);
             let _ = storage.set_item("runst-theme", &value);
         }
     });
 
-    // 首拉 + 每 2s 轮询; 失败只记录横幅错误, 不清空旧数据。
+    // Initial fetch plus 2s poll; errors surface in the banner without clearing stale data.
     refresh_fleet(fleet, fleet_error);
     set_interval(
         move || refresh_fleet(fleet, fleet_error),
         Duration::from_secs(2),
     );
 
-    // 当前选中会话 (地图/详情共用)。active 只作初始默认值, 会话消失时回退。
+    // Selected session shared by map and detail panel; falls back to `active` or first session on removal.
     let selected_key = RwSignal::new(None::<String>);
     Effect::new(move |_| {
         let keys: Vec<String> = fleet.with(|f| {
@@ -945,7 +957,7 @@ fn App() -> impl IntoView {
     });
 
     let registry_open = RwSignal::new(false);
-    // 地图编辑模式 — 地图工具条与会话卡「在地图中编辑」共享。
+    // Shared map edit-mode flag toggled by both the map toolbar and SessionCard "Edit on map".
     let map_editing = RwSignal::new(false);
 
     let active_text = Signal::derive(move || {
@@ -982,14 +994,14 @@ fn App() -> impl IntoView {
 
     view! {
         <main class="app-shell">
-            <Title text="runst — fleet console" />
+            <Title text="joyrunst — fleet console" />
 
             <header class="topbar">
                 <div class="brand" data-testid="brand">
                     <img
                         class="brand-wordmark brand-wordmark-dark"
                         src="/brand-dark.png"
-                        alt="runst"
+                        alt="joyrunst"
                     />
                     <img
                         class="brand-wordmark brand-wordmark-light"
@@ -1195,7 +1207,7 @@ fn App() -> impl IntoView {
     }
 }
 
-/// 左栏会话条目 — 点击切换地图/详情。
+/// Left-rail session tile — clicking selects this session for the map and detail card.
 #[component]
 fn SessionTile(
     session_key: String,
@@ -1274,7 +1286,7 @@ fn SessionTile(
     }
 }
 
-// ---------- 会话卡片 ----------
+// ---------- Session card ----------
 
 #[component]
 fn SessionCard(
@@ -1296,7 +1308,7 @@ fn SessionCard(
     let log_busy = RwSignal::new(false);
     let device_log = RwSignal::new(None::<DeviceLog>);
     let log_error = RwSignal::new(None::<String>);
-    // StoredValue 是 Copy — 供 Show/条件渲染闭包捕获会话 key。
+    // `StoredValue` is `Copy`, allowing `<Show>` and handler closures to capture the key.
     let key_sv = StoredValue::new(session_key.clone());
 
     let state = Signal::derive({
@@ -1316,7 +1328,7 @@ fn SessionCard(
     let is_playing = Signal::derive(move || state.get() == "playing");
     let is_paused = Signal::derive(move || state.get() == "paused");
     let is_bad = Signal::derive(move || matches!(state.get().as_str(), "error" | "stopped"));
-    // 运行参数 — 计数器持有内部单位: 配速=秒/km, 间隔/摆动=十分之一。
+    // Run parameters in counter-native units: pace = s/km, interval & sway = tenths.
     let initial_settings = fleet.with_untracked(|data| {
         find_session(data, &session_key)
             .map(|session| session.status.settings.clone().normalized())
@@ -1336,9 +1348,9 @@ fn SessionCard(
     let seed = RwSignal::new(initial_settings.random_seed.min(2_147_483_647));
     let loop_route = RwSignal::new(initial_settings.loop_);
     let height_cm = RwSignal::new(stored_height().parse::<u64>().unwrap_or(175).clamp(100, 250));
-    // 身高变化即持久化 (原 CadenceCalculator 的 on:change 语义)。
+    // Persist body height immediately on change.
     Effect::new(move |_| store_height(&height_cm.get().to_string()));
-    // 步频估算: 速度来自配速、摆动来自参数区 — 单一数据源, 不再有第二份 sway/speed。
+    // Derived cadence estimate using pace and lateral sway directly as a single source of truth.
     let cadence_calc = Memo::new(move |_| {
         let speed_kmh = 3600.0 / pace_seconds.get() as f64;
         let lateral = lateral_tenths.get() as f64 / 10.0;
@@ -1502,8 +1514,8 @@ fn SessionCard(
         fetch_device_log(key_sv.get_value(), log_busy, device_log, log_error);
     };
 
-    // 运行参数: 配速(秒/km)+波动/循环/种子, 整包 POST /settings。
-    // 后端在 playing 时锁定改参；播放中应用时由 UI 自动 pause → settings → start。
+    // Apply full settings bundle via POST /settings. Because the backend rejects
+    // setting changes while playing, wrap live updates in pause -> settings -> start.
     let do_apply_settings = {
         let key = session_key.clone();
         move |_| {
@@ -1568,7 +1580,7 @@ fn SessionCard(
                         refresh_fleet(fleet, fleet_error);
                     }
                     Err(error) => {
-                        // 改参失败也要把播放恢复回去，避免用户跑步被动中断。
+                        // Best-effort resume on failure so an active run is not left paused.
                         if was_playing {
                             let _ = post_value(&format!("/api/fleet/{key}/start"), "{}".to_owned())
                                 .await;
@@ -1582,7 +1594,7 @@ fn SessionCard(
         }
     };
 
-    // 步频应用: 手动值优先, 否则用估算 — POST /step-cadence (独立于整包 settings)。
+    // Apply cadence via POST /step-cadence (independent of /settings); prefers manual override over estimate.
     let do_apply_cadence = {
         let key = session_key.clone();
         move |_| {
@@ -1651,7 +1663,8 @@ fn SessionCard(
                     "image/png".to_owned()
                 }
             };
-            // 清空原生 input 允许重复选择同一文件; 已选文件名与缩略图由预览胶囊展示。
+            // Reset native file input so re-selecting the same file still fires `change`;
+            // selected filename and thumbnail are tracked in signals.
             input.set_value("");
             face_filename.set(Some(file_name.clone()));
             let note_name = file_name.clone();
@@ -2163,7 +2176,7 @@ fn SessionCard(
     }
 }
 
-// ---------- 路线编辑器 (任务 A) ----------
+// ---------- Route editor ----------
 
 const MAX_DRAFT_POINTS: usize = 10_000;
 
@@ -2171,8 +2184,8 @@ fn draft_key(device_key: &str) -> String {
     format!("runst-draft-v1:{device_key}")
 }
 
-/// 读取并校验草稿: points 必须是数组, ≤10000 点, lat/lng 有限且
-/// |lat|≤85 / |lng|≤180; 任一不合法返回 None (RS app.js:275-279 同款)。
+/// Loads and validates a persisted route draft: `points` must be a JSON array
+/// with <= 10,000 finite coordinates within `|lat| <= 85` and `|lng| <= 180`.
 fn read_draft(device_key: &str) -> Option<(Vec<PointData>, String)> {
     let storage = web_sys::window()?.local_storage().ok()??;
     let raw = storage.get_item(&draft_key(device_key)).ok()??;
@@ -2201,7 +2214,7 @@ fn read_draft(device_key: &str) -> Option<(Vec<PointData>, String)> {
     Some((points, name))
 }
 
-/// 草稿写入失败 (隐私模式/localStorage 不可用) 静默忽略。
+/// Persists route draft to localStorage, silently ignoring quota/privacy-mode errors.
 fn save_draft(device_key: &str, points: &[PointData], name: &str) {
     let Some(storage) = web_sys::window().and_then(|window| window.local_storage().ok().flatten())
     else {
@@ -2237,12 +2250,12 @@ fn gpx_escape(text: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-/// 客户端拼 GPX 1.1 track (不含时间/高程; 后端 parse_gpx 只取坐标)。
+/// Serializes route coordinates into a minimal GPX 1.1 track (backend parser reads lat/lon only).
 fn gpx_text(name: &str, points: &[PointData]) -> String {
     let mut out = String::new();
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     out.push_str(
-        "<gpx version=\"1.1\" creator=\"runst\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n",
+        "<gpx version=\"1.1\" creator=\"joyrunst\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n",
     );
     out.push_str(&format!(
         "  <trk><name>{}</name><trkseg>\n",
@@ -2259,21 +2272,21 @@ fn gpx_text(name: &str, points: &[PointData]) -> String {
 }
 
 fn download_text(filename: &str, mime: &str, text: &str) -> Result<(), String> {
-    let window = web_sys::window().ok_or_else(|| "无 window".to_owned())?;
-    let document = window.document().ok_or_else(|| "无 document".to_owned())?;
+    let window = web_sys::window().ok_or_else(|| "No window available".to_owned())?;
+    let document = window.document().ok_or_else(|| "No document available".to_owned())?;
     let parts = js_sys::Array::new();
     parts.push(&JsValue::from_str(text));
     let bag = web_sys::BlobPropertyBag::new();
     bag.set_type(mime);
     let blob = web_sys::Blob::new_with_str_sequence_and_options(parts.as_ref(), &bag)
-        .map_err(|e| format!("创建 Blob 失败: {e:?}"))?;
+        .map_err(|e| format!("Failed to create Blob: {e:?}"))?;
     let url = web_sys::Url::create_object_url_with_blob(&blob)
-        .map_err(|e| format!("创建下载 URL 失败: {e:?}"))?;
+        .map_err(|e| format!("Failed to create download URL: {e:?}"))?;
     let anchor = document
         .create_element("a")
-        .map_err(|e| format!("创建下载链接失败: {e:?}"))?
+        .map_err(|e| format!("Failed to create download link: {e:?}"))?
         .dyn_into::<web_sys::HtmlAnchorElement>()
-        .map_err(|_| "下载链接元素类型错误".to_owned())?;
+        .map_err(|_| "Unexpected download anchor element type".to_owned())?;
     anchor.set_href(&url);
     anchor.set_download(filename);
     anchor.click();
@@ -2281,47 +2294,47 @@ fn download_text(filename: &str, mime: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 文本文件保存结果 (桌面原生对话框 vs 浏览器 anchor 下载)。
+/// Outcome of attempting a native desktop file save before falling back to browser download.
 enum SaveOutcome {
-    /// 已写入该路径 (桌面端)。
+    /// Written to the returned filesystem path (Tauri desktop).
     Saved(String),
-    /// 用户取消保存对话框。
+    /// User dismissed the native save dialog.
     Cancelled,
-    /// 非 Tauri 环境 (浏览器调试) — 调用方回落 anchor 下载。
+    /// Not running under Tauri; caller should fall back to `<a download>`.
     Unavailable,
 }
 
-/// 桌面端原生「另存为」: WebKitGTK 不会把 `a[download]` 的 blob 落盘
-/// (wry 未注册 download handler), 所以导出必须经 Tauri command 写文件。
+/// Invokes the Tauri native save-as command. WebKitGTK ignores `a[download]`
+/// blob URLs when wry has no download handler, so desktop exports write via IPC.
 async fn save_via_tauri(filename: &str, content: &str) -> Result<SaveOutcome, String> {
     let Some(window) = web_sys::window() else {
         return Ok(SaveOutcome::Unavailable);
     };
     let tauri = js_sys::Reflect::get(&window, &JsValue::from_str("__TAURI__"))
-        .map_err(|e| format!("读取 __TAURI__ 失败: {e:?}"))?;
+        .map_err(|e| format!("Failed to read __TAURI__: {e:?}"))?;
     if tauri.is_undefined() || tauri.is_null() {
         return Ok(SaveOutcome::Unavailable);
     }
     let core = js_sys::Reflect::get(&tauri, &JsValue::from_str("core"))
-        .map_err(|e| format!("读取 __TAURI__.core 失败: {e:?}"))?;
+        .map_err(|e| format!("Failed to read __TAURI__.core: {e:?}"))?;
     let invoke = js_sys::Reflect::get(&core, &JsValue::from_str("invoke"))
-        .map_err(|e| format!("读取 invoke 失败: {e:?}"))?;
+        .map_err(|e| format!("Failed to read invoke: {e:?}"))?;
     let invoke: js_sys::Function = invoke
         .dyn_into()
-        .map_err(|_| "__TAURI__.core.invoke 不是函数".to_owned())?;
+        .map_err(|_| "__TAURI__.core.invoke is not a function".to_owned())?;
     let args = js_sys::Object::new();
     for (key, value) in [("defaultName", filename), ("content", content)] {
         let _ = js_sys::Reflect::set(&args, &JsValue::from_str(key), &JsValue::from_str(value));
     }
     let promise = invoke
         .call2(&core, &JsValue::from_str("save_text_file"), args.as_ref())
-        .map_err(|e| format!("调用保存命令失败: {e:?}"))?;
+        .map_err(|e| format!("Failed to invoke save command: {e:?}"))?;
     let promise: js_sys::Promise = promise
         .dyn_into()
-        .map_err(|_| "保存命令未返回 Promise".to_owned())?;
+        .map_err(|_| "Save command did not return a Promise".to_owned())?;
     let result = JsFuture::from(promise)
         .await
-        .map_err(|e| format!("保存失败: {e:?}"))?;
+        .map_err(|e| format!("Save failed: {e:?}"))?;
     if let Some(path) = result.as_string() {
         Ok(SaveOutcome::Saved(path))
     } else {
@@ -2329,7 +2342,7 @@ async fn save_via_tauri(filename: &str, content: &str) -> Result<SaveOutcome, St
     }
 }
 
-/// 未绑定会话时的草稿键 (无会话也可先编辑/导入路线)。
+/// Draft storage key used when no session is selected, enabling offline/unbound editing.
 const UNBOUND_DRAFT_KEY: &str = "__unbound__";
 
 #[component]
@@ -2352,7 +2365,7 @@ fn MapPanel(
     let online = RwSignal::new(true);
     let loading = RwSignal::new(false);
 
-    // 地图面板高度: 拖拽底边手柄调节, localStorage 持久化; 0 = CSS 默认。
+    // User-resized map height persisted in localStorage; 0 defers to CSS default.
     let map_height = RwSignal::new(read_map_height());
     let resize_handle_ref = NodeRef::<leptos::html::Div>::new();
     let resize_drag: RwSignal<Option<(f64, f64)>> = RwSignal::new(None); // (start_y, start_h)
@@ -2379,7 +2392,7 @@ fn MapPanel(
             .unwrap_or(800.0);
         let next = (start_h + dy).clamp(220.0, max_h.max(260.0));
         map_height.set(next as u32);
-        // Leaflet 要求容器尺寸变化后重算瓦片布局, 否则错位。
+        // Notify Leaflet to recompute tile layout after container resize.
         let _ = map_call("invalidateSize", &[]);
     };
     let on_resize_up = move |ev: leptos::ev::PointerEvent| {
@@ -2394,7 +2407,7 @@ fn MapPanel(
         let _ = map_call("invalidateSize", &[]);
     };
 
-    // 常驻地图只初始化一次: DOM 挂载后运行; 容器未就绪时按帧重试。
+    // One-time map initialization; retries per frame until the container mounts.
     let init_id = div_id.clone();
     Effect::new(move |_| {
         init_map_when_ready(
@@ -2409,13 +2422,12 @@ fn MapPanel(
         );
     });
 
-    // 编辑/只读模式由 App 共享信号驱动 (会话卡「在地图中编辑」也会置位)。
+    // Propagate edit/view mode from the shared App signal to map.js.
     Effect::new(move |_| map_set_mode(editing.get()));
 
-    // 选中会话/未绑定草稿切换 — 跟踪 selected_key 与 editing; fleet 用 untracked,
-    // 否则 2s 轮询会用服务端路线覆盖正在编辑的草稿。
-    // 只读模式: 优先显示会话路线 (草稿只在编辑/无会话时作为底稿,
-    // 避免历史空草稿把 97 点会话路线盖成 0 点)。
+    // Route hydration on session/mode switch: tracks `selected_key` and `editing`
+    // while reading `fleet` untracked so 2s polling never clobbers an active draft.
+    // View mode prefers the live session route over any stale local draft.
     Effect::new(move |_| {
         let key = selected_key.get();
         let editing = editing.get();
@@ -2429,8 +2441,8 @@ fn MapPanel(
         let (next_points, next_name) = match session_route {
             Some(route) if !editing => (route.points, route.name),
             _ => draft.unwrap_or_else(|| {
-                // 断开连接 (key→None) 时不要把画布上正在编辑的路线清空:
-                // 无会话且无未绑定草稿 → 沿用当前点, 用户可继续画/导出。
+                // Keep canvas points intact on disconnect (`key -> None`) when no
+                // unbound draft exists, so in-progress edits are not lost.
                 if key.is_none() {
                     (points.get_untracked(), name.get_untracked())
                 } else {
@@ -2446,7 +2458,7 @@ fn MapPanel(
         let _ = map_set_route_fit(&points.get_untracked());
     });
 
-    // 播放位置: 每次 fleet 轮询 (2s) 后刷新红色 marker; 无 current 时清除。
+    // Sync live playback marker on every 2s fleet poll; clear when idle.
     Effect::new(move |_| {
         let key = selected_key.get();
         let current = fleet.with(|data| {
@@ -2461,8 +2473,8 @@ fn MapPanel(
         }
     });
 
-    // 草稿自动保存: points/name 任何变化都写入当前 key (或未绑定 key);
-    // loading 期间跳过, 防止会话切换把旧点写进新 key。
+    // Auto-save draft on point/name edits; suppressed during hydration to avoid
+    // writing the previous session's points under the newly selected key.
     Effect::new(move |_| {
         let draft_points = points.get();
         let draft_name = name.get();
@@ -2475,7 +2487,7 @@ fn MapPanel(
         save_draft(&draft_key, &draft_points, &draft_name);
     });
 
-    // 地点搜索: 只平移地图 (setView), 不自动加点。
+    // Place search: pans viewport via `setView` without mutating route points.
     let (search_query, set_search_query) = signal(String::new());
     let search_busy = RwSignal::new(false);
     let search_error = RwSignal::new(None::<String>);
@@ -2646,7 +2658,7 @@ fn MapPanel(
             return;
         }
         let route_name = name.get_untracked();
-        // 名称已以 .gpx/.GPX 结尾时不再叠加后缀 (导入文件名会带 .gpx)。
+        // Avoid doubling `.gpx` when the route name came from an imported filename.
         let stem = safe_filename(&route_name);
         let stem = stem
             .strip_suffix(".gpx")
@@ -2654,8 +2666,8 @@ fn MapPanel(
             .unwrap_or(&stem);
         let filename = format!("{stem}.gpx");
         let document = gpx_text(&route_name, &route);
-        // 桌面端走原生“另存为” (WebKitGTK 不落盘 blob 下载);
-        // 浏览器调试走 anchor 下载。
+        // Prefer Tauri native Save-As on desktop (WebKitGTK drops blob downloads);
+        // fall back to an anchor download in browser dev mode.
         spawn_local(async move {
             match save_via_tauri(&filename, &document).await {
                 Ok(SaveOutcome::Saved(path)) => {
@@ -2691,7 +2703,7 @@ fn MapPanel(
             return;
         };
         let file_name = file.name();
-        // 清空原生 input 允许重复选择同一文件; 已选文件名由 .file-name 展示。
+        // Reset native input so re-importing the same file still fires `change`.
         input.set_value("");
         import_filename.set(Some(file_name.clone()));
         let note_name = file_name.clone();
@@ -2702,9 +2714,9 @@ fn MapPanel(
             let outcome: Result<ImportedRoute, String> = async {
                 let text = match JsFuture::from(file.text()).await {
                     Ok(value) => value.as_string().unwrap_or_default(),
-                    Err(e) => return Err(format!("读取文件失败: {e:?}")),
+                    Err(e) => return Err(format!("Failed to read file: {e:?}")),
                 };
-                // 无状态导入: 无会话也可先解析/预览 (保存时再下发到选中会话)。
+                // Stateless GPX parse: works without an active session; saving pushes to the selected session.
                 let value = post_value(
                     "/api/import",
                     json!({"gpx": text, "name": file_name}).to_string(),
@@ -2975,14 +2987,14 @@ fn MapPanel(
     }
 }
 
-// ---------- 步频计算器 (任务 C) ----------
+// ---------- Device deduplication & persistence helpers ----------
 
-/// udid 是否为局域网地址 (IPv4:port)。
+/// Returns true if `udid` is a LAN TCP endpoint (`IPv4:port`).
 fn is_wifi_udid(udid: &str) -> bool {
     udid.contains(':')
 }
 
-/// USB 序列号对应登记表里的局域网地址 (若有)。
+/// Looks up the registered LAN WiFi endpoint for a USB serial, if present.
 fn serial_wifi(data: Option<&FleetData>, serial: &str) -> Option<String> {
     data.and_then(|data| {
         data.registry
@@ -2992,7 +3004,7 @@ fn serial_wifi(data: Option<&FleetData>, serial: &str) -> Option<String> {
     })
 }
 
-/// `adb-<serial>-<suffix>._adb-tls-connect._tcp` 这类 mdns 设备条目 → 序列号。
+/// Extracts hardware serial from an mDNS UDID such as `adb-<serial>-<suffix>._adb-tls-connect._tcp`.
 fn mdns_serial(udid: &str) -> Option<String> {
     let rest = udid.strip_prefix("adb-")?;
     let body = rest.split("._adb").next()?;
@@ -3001,7 +3013,7 @@ fn mdns_serial(udid: &str) -> Option<String> {
     (!serial.is_empty()).then(|| serial.to_owned())
 }
 
-/// mdns 设备条目对应 adb mdns services 里的 address (同 service name)。
+/// Resolves an mDNS UDID to its discovered `adb mdns services` address by service name.
 fn mdns_address(data: Option<&FleetData>, udid: &str) -> Option<String> {
     data.and_then(|data| {
         data.wifi
@@ -3011,8 +3023,8 @@ fn mdns_address(data: Option<&FleetData>, udid: &str) -> Option<String> {
     })
 }
 
-/// 设备条目的局域网地址: IP 型 udid 直接用; USB 序列号查登记表;
-/// mdns 条目按 service name 反查 address。
+/// Resolves a device's LAN address: direct IP UDID, registry lookup by USB serial,
+/// or reverse lookup from mDNS service announcements.
 fn device_ip(data: Option<&FleetData>, udid: &str) -> Option<String> {
     if is_wifi_udid(udid) {
         return Some(udid.to_owned());
@@ -3023,8 +3035,8 @@ fn device_ip(data: Option<&FleetData>, udid: &str) -> Option<String> {
     mdns_address(data, udid)
 }
 
-/// 发现设备去重: 同一物理设备 (USB 序列号 ↔ WiFi 地址) 只显示一张卡,
-/// 有局域网 IPv4:port 的代表卡优先。
+/// Deduplicates discovered devices so one physical handset (USB + WiFi + mDNS)
+/// renders a single card, preferring the LAN `IPv4:port` transport when available.
 fn dedupe_devices(data: Option<&FleetData>) -> Vec<DiscoveredDevice> {
     let Some(data) = data else {
         return Vec::new();
@@ -3032,8 +3044,8 @@ fn dedupe_devices(data: Option<&FleetData>) -> Vec<DiscoveredDevice> {
     let mut chosen: std::collections::BTreeMap<String, DiscoveredDevice> =
         std::collections::BTreeMap::new();
     for device in &data.discovered {
-        // 同一物理设备可能同时以 IP / mDNS / USB 三种 udid 出现;
-        // get-serialno 解析出的序列号是唯一可靠的合并键。
+        // One handset can surface simultaneously as IP, mDNS, and USB UDIDs;
+        // the `get-serialno` physical serial is the canonical merge key.
         let canonical = if let Some(serial) = device
             .serial
             .as_deref()
@@ -3051,7 +3063,7 @@ fn dedupe_devices(data: Option<&FleetData>) -> Vec<DiscoveredDevice> {
             }
         };
         let entry = chosen.entry(canonical).or_insert_with(|| device.clone());
-        // 同一物理设备: 局域网地址代表卡优先 (显示名即 IPv4:port)。
+        // Prefer the LAN IPv4:port card as the canonical representation.
         if !is_wifi_udid(&entry.udid) && is_wifi_udid(&device.udid) {
             *entry = device.clone();
         }
@@ -3059,8 +3071,8 @@ fn dedupe_devices(data: Option<&FleetData>) -> Vec<DiscoveredDevice> {
     chosen.into_values().collect()
 }
 
-/// 无线调试服务去重: 同地址只留一条 (connect > legacy > 其它);
-/// 已出现在设备列表的 connect 服务不再重复展示, 配对服务始终保留。
+/// Deduplicates wireless debugging services per address (`connect` > `legacy` > other).
+/// Suppresses connect services already present in `discovered`; keeps pairing entries.
 fn dedupe_wifi(data: Option<&FleetData>) -> Vec<WifiService> {
     let Some(data) = data else {
         return Vec::new();
@@ -3090,11 +3102,18 @@ fn dedupe_wifi(data: Option<&FleetData>) -> Vec<WifiService> {
     out
 }
 
-/// 地图面板高度 (px); 0 = 未自定义 (走 CSS 默认 45vh)。
+/// Reads persisted map panel height in px (`joyrunst-map-h`, falling back to legacy
+/// `runst-map-h`); 0 defers to the CSS default (45vh).
 fn read_map_height() -> u32 {
     web_sys::window()
         .and_then(|window| window.local_storage().ok().flatten())
-        .and_then(|storage| storage.get_item("runst-map-h").ok().flatten())
+        .and_then(|storage| {
+            storage
+                .get_item("joyrunst-map-h")
+                .ok()
+                .flatten()
+                .or_else(|| storage.get_item("runst-map-h").ok().flatten())
+        })
         .and_then(|value| value.parse::<u32>().ok())
         .filter(|height| (220..=2000).contains(height))
         .unwrap_or(0)
@@ -3104,7 +3123,7 @@ fn store_map_height(height: u32) {
     if let Some(storage) =
         web_sys::window().and_then(|window| window.local_storage().ok().flatten())
     {
-        let _ = storage.set_item("runst-map-h", &height.to_string());
+        let _ = storage.set_item("joyrunst-map-h", &height.to_string());
     }
 }
 
@@ -3125,7 +3144,7 @@ fn store_height(value: &str) {
     }
 }
 
-/// 速度 → 配速文本 (`5:30` = 5 分 30 秒/公里)。
+/// Converts speed (km/h) to `m:ss` pace text (e.g. `"5:30"` = 5m30s per km).
 #[cfg(test)]
 fn pace_from_speed(speed_kmh: f64) -> String {
     if !speed_kmh.is_finite() || speed_kmh <= 0.0 {
@@ -3135,7 +3154,7 @@ fn pace_from_speed(speed_kmh: f64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-/// 配速文本 → 秒/公里; 支持 `5:30` / `5'30"` / 纯分钟 (`5.5`)。
+/// Parses pace text into seconds/km; accepts `5:30`, `5'30"`, or decimal minutes (`5.5`).
 #[cfg(test)]
 fn parse_pace(text: &str) -> Option<f64> {
     let normalized = text.trim().replace(['\'', '"'], ":");
@@ -3157,7 +3176,7 @@ fn parse_pace(text: &str) -> Option<f64> {
     }
 }
 
-// ---------- 登记表编辑 (任务 C) ----------
+// ---------- Registry editor ----------
 
 fn update_registry_field(
     event: leptos::ev::Event,
@@ -3194,7 +3213,7 @@ fn RegistryEditor(
         id
     };
 
-    // 只在首次拿到 fleet 时载入 (之后不覆盖用户编辑; 保存响应会重建缓冲)。
+    // Hydrate once on initial fleet load so polling never overwrites edits; saves rebuild the buffer.
     Effect::new(move |_| {
         if loaded.get() {
             return;
@@ -3301,7 +3320,7 @@ fn RegistryEditor(
             match post_value("/api/registry", body).await {
                 Ok(value) => {
                     saving.set(false);
-                    // 用服务端 normalize 后的 devices 重建, 避免等待下一轮轮询。
+                    // Rebuild buffer immediately from server-normalized devices without waiting for next poll.
                     if let Some(devices) = value.get("devices").and_then(Value::as_object) {
                         let mut built: Vec<RegistryEditRow> = Vec::with_capacity(devices.len());
                         for (alias, entry) in devices {
@@ -3491,9 +3510,9 @@ fn RegistryEditor(
     }
 }
 
-// ---------- 发现设备卡片 ----------
+// ---------- Discovered device cards ----------
 
-/// WiFi 无线调试卡片 — pairing 服务给配对码输入, connect 服务一键连接。
+/// Wireless ADB card — renders pairing-code input for `pairing` and direct connect for `connect`/`legacy`.
 #[component]
 fn WifiCard(
     service: WifiService,
@@ -3503,10 +3522,10 @@ fn WifiCard(
     let kind = service.kind.clone();
     let name = service.name.clone();
     let address = service.address.clone();
-    // connect (_adb-tls-connect) 与 legacy (_adb) 都可用 adb connect 直连。
+    // Both `connect` (_adb-tls-connect) and `legacy` (_adb) accept direct `adb connect`.
     let is_pairing = kind == "pairing";
     let is_connect = kind == "connect" || kind == "legacy";
-    // StoredValue 是 Copy — 让 on:click 闭包可 Copy (Show children 需要 Fn)
+    // `StoredValue` is `Copy`, allowing `<Show>` children closures (`Fn`) to capture `address`.
     let addr_sv = StoredValue::new(address);
 
     let (code, set_code) = signal(String::new());
@@ -3603,15 +3622,14 @@ fn DeviceCard(
     let done = RwSignal::new(false);
     let busy = RwSignal::new(false);
 
-    // 显示名: 局域网 IPv4:port 优先 (IP udid / 登记表 wifi / mdns 反查)。
+    // Prefer LAN IPv4:port as display title (direct IP UDID, registry WiFi, or mDNS reverse lookup).
     let display = Signal::derive({
         let udid = udid.clone();
         move || fleet.with(|data| device_ip(data.as_ref(), &udid).unwrap_or_else(|| udid.clone()))
     });
 
-    // 唯一入口: 接入 = 完整流水线 (检查/安装/授权/登记/连接), 失败给出手动清单。
-    // 原 连接/预检 是它的子集, 已删 (onboard 内部含 connect 步骤)。
-    // 副标题: 物理序列号 (IP/mDNS 卡) 或原始 udid (显示名是补全 IP 时)。
+    // Single onboarding entrypoint runs the full check/install/grant/register/connect pipeline.
+    // Subtitle shows the physical serial (for IP/mDNS cards) or raw UDID when display resolved to an IP.
     let subtitle = Signal::derive({
         let udid = udid.clone();
         move || {
@@ -3655,7 +3673,10 @@ fn DeviceCard(
                                     "Onboarded — manual steps below".to_owned()
                                 }));
                             }
-                            Err(e) => device_error.set(Some(format!("onboard 响应解析失败: {e}"))),
+                            Err(e) => {
+                                device_error
+                                    .set(Some(format!("Failed to parse onboard response: {e}")))
+                            }
                         }
                         refresh_fleet(fleet, fleet_error);
                     }

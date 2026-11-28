@@ -10,13 +10,11 @@ import java.io.InputStreamReader;
 import java.security.MessageDigest;
 
 /**
- * 诊断导出 (模块 v8) — 打印 app 本地存了哪些设备标识
+ * On-demand diagnostic dumper (module v8) for inspecting locally persisted
+ * device identifiers inside the target app's private data directories.
  *
- * 目的: 「设备过多无法登录」是服务端按 deviceId 限流。要确认 deviceId 到底是什么、
- *       存在哪、能不能固定住，先把 app 私有目录里的东西导出来看。
- *
- * 触发: settings put global jrdiag 1   然后重启 app
- * 输出: /sdcard/Android/data/<pkg>/files/diag.txt
+ * Trigger: adb shell settings put global jrdiag 1   (then restart app)
+ * Output:  /sdcard/Android/data/<pkg>/files/diag.txt
  */
 public final class Diag {
     private static final String TAG = "JRPatch";
@@ -47,7 +45,7 @@ public final class Diag {
         }
         if (!on) return;
 
-        // 给 Dart 侧一点时间把 pref 写出来
+        // Allow the Dart isolate time to flush preferences to disk.
         try { Thread.sleep(4000); } catch (InterruptedException e) { return; }
 
         StringBuilder sb = new StringBuilder();

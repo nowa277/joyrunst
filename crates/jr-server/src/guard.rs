@@ -1,5 +1,5 @@
-//! 请求防护 — RS `web.py:33-93` 的 Host/Origin/Content-Type/长度语义,
-//! 外加 Tauri GUI 源白名单 (M1 扩展)。
+//! Request security layer — enforces RS `web.py:33-93` Host, Origin, Content-Type,
+//! and body-length invariants, plus the Tauri GUI origin allowlist.
 
 use axum::{
     Json,
@@ -12,11 +12,11 @@ use axum::{
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-/// POST body 上限 — RS web.py:86-87 (2.5 MB)。
+/// Default POST body ceiling — RS `web.py:86-87` (2.5 MB).
 pub(crate) const MAX_BODY_BYTES: usize = 2_500_000;
 
-/// 放行的 GUI 源 — Tauri webview 与 trunk 开发服务器
-/// (RS 原语义只放行 `http://<Host>` 同源; M1 的 GUI 是跨源调用方)。
+/// Allowed cross-origin GUI callers (Tauri webview and Trunk dev server);
+/// stock RS permits only same-origin `http://<Host>`.
 pub(crate) const GUI_ORIGINS: [&str; 4] = [
     "tauri://localhost",
     "http://tauri.localhost",
@@ -24,7 +24,7 @@ pub(crate) const GUI_ORIGINS: [&str; 4] = [
     "http://localhost:1420",
 ];
 
-/// RS 统一错误响应 `{"error": "<消息>"}`。
+/// Uniform RS JSON error envelope: `{"error": "<message>"}`.
 pub(crate) struct ApiError {
     status: StatusCode,
     message: String,
@@ -35,7 +35,7 @@ impl ApiError {
         Self::new(StatusCode::BAD_REQUEST, message)
     }
 
-    /// 409 冲突 — 预置会掐断正在播放的注入 (main.py:195-202)。
+    /// 409 Conflict — returned when a preset/prepare would disrupt active playback (`main.py:195-202`).
     pub(crate) fn conflict(message: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, message)
     }
@@ -54,7 +54,7 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// RS `send_data` 固定响应头 (web.py:41-42)。
+/// Standard security headers applied to every response (`web.py:41-42`).
 fn headers() -> [(header::HeaderName, &'static str); 2] {
     [
         (header::CACHE_CONTROL, "no-store"),
@@ -66,13 +66,13 @@ fn error_response(status: StatusCode, message: &str) -> Response {
     (status, headers(), Json(json!({ "error": message }))).into_response()
 }
 
-/// 200 JSON 响应。
+/// 200 OK JSON response with standard no-store/nosniff headers.
 pub(crate) fn json_ok<T: Serialize>(value: &T) -> Response {
     (StatusCode::OK, headers(), Json(value)).into_response()
 }
 
-/// 409 确认响应 — `{"error": "...", "confirm_required": true}`
-/// (WebUI runner.py:147-156 的 confirm 语义)。
+/// 409 Conflict confirmation prompt: `{"error": "...", "confirm_required": true}`
+/// (`runner.py:147-156` confirmation contract).
 pub(crate) fn confirm_required(message: impl Into<String>) -> Response {
     let message = message.into();
     (
@@ -83,7 +83,7 @@ pub(crate) fn confirm_required(message: impl Into<String>) -> Response {
         .into_response()
 }
 
-/// 400 错误 + 机器可读 detail — 流水线步骤失败时附带原始错误文本。
+/// 400 Bad Request carrying a machine-readable `detail` field for pipeline step failures.
 pub(crate) fn error_with_detail(message: impl Into<String>, detail: impl Into<String>) -> Response {
     let message = message.into();
     let detail = detail.into();
@@ -95,7 +95,7 @@ pub(crate) fn error_with_detail(message: impl Into<String>, detail: impl Into<St
         .into_response()
 }
 
-/// Host 头去端口小写后必须为 `localhost`/`127.0.0.1` (web.py:33-35)。
+/// Requires `Host` (lowercased, port stripped) to be `localhost` or `127.0.0.1` (`web.py:33-35`).
 fn host_allowed(headers: &HeaderMap) -> bool {
     headers
         .get(header::HOST)
@@ -104,8 +104,8 @@ fn host_allowed(headers: &HeaderMap) -> bool {
         .is_some_and(|host| host == "localhost" || host == "127.0.0.1")
 }
 
-/// POST Origin 校验 (web.py:80-82 + GUI 白名单):
-/// 无 Origin → 放行 (脚本调用); 同源 `http://<Host>` 或 GUI 白名单 → 放行。
+/// Validates `Origin` on POST requests (`web.py:80-82` + GUI allowlist):
+/// absent Origin (CLI/script) is allowed; otherwise must match `http://<Host>` or `GUI_ORIGINS`.
 fn origin_allowed(headers: &HeaderMap) -> bool {
     let Some(origin) = headers
         .get(header::ORIGIN)
@@ -122,7 +122,7 @@ fn origin_allowed(headers: &HeaderMap) -> bool {
         .is_some_and(|host| origin == format!("http://{host}"))
 }
 
-/// Content-Type 媒体类型必须为 `application/json` (web.py:83-84; 参数如 charset 忽略)。
+/// Requires media type `application/json`, ignoring parameters like `charset` (`web.py:83-84`).
 fn content_type_ok(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
@@ -131,17 +131,17 @@ fn content_type_ok(headers: &HeaderMap) -> bool {
         .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
 }
 
-/// 人脸上传上限 — WebUI main.py:357-359 的 30MB (base64 膨胀后的 HTTP body;
-/// 解码后 raw 图仍有 main.py:119 的 1KB~20MB 校验)。RS 兼容端点保持 2.5MB。
+/// Body ceiling for face uploads (30 MB) to cover base64 expansion;
+/// decoded image bytes are still bounded to 1 KB..20 MB in the handler.
 pub(crate) const MAX_FACE_BODY_BYTES: usize = 30_000_000;
 
-/// 人脸端点判定 — `/api/fleet/<key>/face`。
+/// Matches the per-device face upload route `/api/fleet/<key>/face`.
 fn is_face_path(path: &str) -> bool {
     path.starts_with("/api/fleet/") && path.ends_with("/face")
 }
 
-/// body 长度检查: RS 端点 1B..2.5MB (web.py:85-87); 人脸端点 1B..30MB。
-/// 缺失/非法 Content-Length 按 0 处理。
+/// Enforces `Content-Length` bounds: 1 B..2.5 MB for standard routes, 1 B..30 MB for face uploads.
+/// Missing or unparseable `Content-Length` is treated as 0 (rejected).
 fn body_length_ok(path: &str, headers: &HeaderMap) -> Result<(), &'static str> {
     let length = headers
         .get(header::CONTENT_LENGTH)
@@ -164,8 +164,8 @@ fn body_length_ok(path: &str, headers: &HeaderMap) -> Result<(), &'static str> {
     }
 }
 
-/// 全局防护层: GET 只查 Host; POST 依次 Host → Origin → Content-Type → 长度,
-/// 顺序与 RS `do_POST` (web.py:68-93) 一致。
+/// Global guard middleware: GET checks `Host` only; POST checks `Host` -> `Origin` ->
+/// `Content-Type` -> `Content-Length` in strict `web.py:68-93` order.
 pub(crate) async fn security_layer(request: Request, next: Next) -> Response {
     let denied = if !host_allowed(request.headers()) {
         Some(error_response(StatusCode::FORBIDDEN, "Host denied"))
@@ -191,7 +191,7 @@ pub(crate) async fn security_layer(request: Request, next: Next) -> Response {
     }
 }
 
-/// body → JSON 对象; 解析失败回传 serde 文本, 非对象按 RS 文案 (web.py:90-91)。
+/// Parses the request body as a JSON object; surfaces serde parse errors or the RS non-object error.
 pub(crate) fn parse_object(body: &Bytes) -> Result<Map<String, Value>, ApiError> {
     let value: Value =
         serde_json::from_slice(body).map_err(|error| ApiError::bad_request(error.to_string()))?;

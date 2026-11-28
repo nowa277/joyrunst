@@ -1,10 +1,10 @@
-# Leptos CSR 前端 — 独立 Cargo 工作区 (wasm32-unknown-unknown 目标)。
-# 顶部空 [workspace] 使其退出仓库根 workspace, 依赖版本与根 Cargo.lock 互不影响。
+# Standalone Cargo workspace for the Leptos CSR frontend (wasm32-unknown-unknown).
+# The empty [workspace] table isolates its dependency graph from the root Cargo.lock.
 [workspace]
 
 [package]
-name = "runst-frontend"
-description = "runst 前端 (Leptos 0.8 CSR, trunk 构建) — M1 功能骨架"
+name = "joyrunst-frontend"
+description = "joyrunst web frontend (Leptos 0.8 CSR, built with trunk)"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"

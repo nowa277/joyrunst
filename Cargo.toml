@@ -10,7 +10,8 @@ members = [
     "crates/jr-guard",
     "app/src-tauri",
 ]
-# 默认构建/测试只跑内核 crates; Tauri 壳需要 webkit2gtk-4.1 (系统依赖), 单独 -p app 构建
+# Default workspace build/test runs core crates only; the Tauri shell requires
+# system webkit2gtk-4.1 and is built explicitly via `-p app`.
 default-members = [
     "crates/jr-core",
     "crates/jr-adb",
@@ -28,7 +29,7 @@ rust-version = "1.90"
 license = "MIT"
 
 [workspace.dependencies]
-# 内部 crates — crate 间契约
+# Internal workspace crates
 jr-core = { path = "crates/jr-core" }
 jr-adb = { path = "crates/jr-adb" }
 jr-engine = { path = "crates/jr-engine" }
@@ -36,26 +37,26 @@ jr-server = { path = "crates/jr-server" }
 jr-registry = { path = "crates/jr-registry" }
 jr-preset = { path = "crates/jr-preset" }
 jr-guard = { path = "crates/jr-guard" }
-# 异步与 HTTP
+# Async runtime & HTTP stack
 tokio = { version = "1", features = ["full"] }
 axum = "0.8"
 tower-http = { version = "0.6", features = ["cors", "trace"] }
-# 地点搜索代理 (Nominatim HTTPS; 仅 jr-server 使用)
+# Nominatim geocoding proxy (jr-server only)
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 async-trait = "0.1"
-# 数据与错误
+# Serialization & errors
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 anyhow = "1"
-# GPX 解析 (安全 XML, 禁 DTD)
+# GPX XML parser (DTD-disabled safe parser)
 roxmltree = "0.20"
-# 与 CPython random 模块轨迹对齐所需的 sha512 (字符串种子派生)
+# SHA-512 for CPython-compatible string-seed PRNG parity
 sha2 = "0.10"
-# 日志
+# Structured diagnostics
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-# Tauri 壳 (仅 app/src-tauri 使用)
+# Tauri desktop shell (app/src-tauri only)
 tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }
 tauri-plugin-dialog = "2"

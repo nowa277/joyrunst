@@ -1,8 +1,8 @@
-//! Golden 测试 — fixtures 由 `python3 -I` 对 reference/mockrunning 的纯函数生成
-//! (生成命令见每个 fixture 的 `generated_by` 字段)。
+//! Golden tests against fixtures generated via `python3 -I` from `reference/mockrunning`
+//! (see each fixture's `generated_by` field for the exact command).
 //!
-//! 浮点比较全部使用精确相等: Python `json.dumps` 与 serde_json 均采用
-//! 最短往返表示, f64 经 JSON 往返后逐位一致。
+//! Floating-point assertions require bit-exact equality: both Python `json.dumps` and
+//! `serde_json` (`float_roundtrip`) preserve shortest round-trip IEEE 754 representations.
 
 use jr_core::{
     GpxError, Motion, Point, Settings, bearing_radians, distance_meters, interpolate, offset_point,
@@ -11,7 +11,7 @@ use jr_core::{
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
-/// fixture 中 `{"lat": .., "lng": ..}` 路线点 (motion.py 的输入形态)。
+/// Fixture point in `{"lat": .., "lng": ..}` wire format (mirrors `motion.py` input).
 #[derive(Debug, Deserialize)]
 struct RouteDict {
     lat: f64,
@@ -434,15 +434,15 @@ fn golden_parse_gpx_matches_python() {
 
 #[test]
 fn golden_gpx_rejects_oversized_input() {
-    // 边界不在 fixture 中 (2 MB 文本过大): 2_000_001 字符必须拒绝。
+    // Omitted from fixtures due to 2 MB size; 2_000_001 chars must be rejected.
     let oversized = format!("<gpx/>{}", "x".repeat(1_999_995));
     assert_eq!(oversized.chars().count(), 2_000_001);
     match parse_gpx(&oversized) {
         Err(GpxError::TooLarge) => {}
         other => panic!("expected TooLarge, got {other:?}"),
     }
-    // 恰好 2_000_000 字符: 长度检查通过, 错误来自 route_points (与 web.py:19-28 一致)。
-    // 前导空白属合法 XML prolog, 保证长度边界之后才轮到解析错误。
+    // Exactly 2_000_000 chars passes the length guard and reaches route_points (web.py:19-28).
+    // Leading whitespace is valid XML prolog, ensuring rejection occurs after XML parsing.
     let boundary = format!("{}<gpx/>", " ".repeat(1_999_994));
     assert_eq!(boundary.chars().count(), 2_000_000);
     match parse_gpx(&boundary) {

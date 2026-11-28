@@ -1,6 +1,5 @@
-//! 两通道 adb 命令序列逐字节锁定 — 假 adb 脚本记录 argv, 与
-//! `reference/mockrunning/src/ios_location_controller/android.py` 对照。
-//! 无真机也能保证 testprovider 序列与 RS 一致 (单 settings 通道设备调试时的兜底)。
+//! Byte-exact ADB argv contract tests for both `settings` and `testprovider` channels using a
+//! recording fake-ADB shell script, verifying wire parity without physical hardware.
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -10,8 +9,8 @@ use jr_engine::{AndroidOptions, ChannelMode, Target, connect};
 
 static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// 假 adb: 每次收到的 argv 追加进记录文件 (路径烘进脚本, 无 env 依赖);
-/// 按参数回显状态探测所需输出, help 形态由 `help_mode` 决定。
+/// Fake ADB wrapper: appends each invocation's argv to a log file baked into the script (no env
+/// dependencies) and synthesizes probe stdout according to `help_mode`.
 struct FakeAdb {
     record: PathBuf,
     script: PathBuf,
@@ -76,7 +75,7 @@ fn point() -> Point {
 
 #[tokio::test]
 async fn settings_channel_argv_matches_rs() {
-    // ETXTBSY 防护: 假脚本创建与 spawn 全进程串行
+    // Serialize fake-script creation and exec across tests to avoid ETXTBSY.
     let _guard = TEST_LOCK.lock().await;
     let fake = FakeAdb::new("settings");
     let mut channel = connect(
@@ -89,7 +88,7 @@ async fn settings_channel_argv_matches_rs() {
 
     channel.arm().await.expect("arm");
     channel.set_point(point(), 1.0, false).await.expect("set");
-    // 拟真精度漂移: 因子 1.5 → accuracy 5.0*1.5=7.5 (Python str() 格式)
+    // Realism accuracy drift: factor 1.5 -> 5.0 * 1.5 = 7.5 (Python str() format).
     channel
         .set_point(point(), 1.5, false)
         .await
@@ -97,20 +96,20 @@ async fn settings_channel_argv_matches_rs() {
     channel.clear().await.expect("clear");
 
     let lines = fake.lines();
-    // connect: 探测 (huawei 形态: help 无 test-provider → settings 分支)
+    // Connect probe: `help` lacks test-provider -> selects settings channel.
     assert!(lines.iter().any(|l| l == "-s fake get-state"));
     assert!(lines.iter().any(|l| l == "-s fake shell cmd location help"));
     assert!(lines.iter().any(|l| l == "-s fake shell pm list packages"));
     assert!(lines.iter().any(|l| {
         l == "-s fake shell appops set com.joyrunworld.app android:mock_location allow"
     }));
-    // arm: feed=1 (字节精确 — protocol.md §2.3)
+    // Arm: `jrgps_feed=1` (exact wire format).
     assert!(
         lines
             .iter()
             .any(|l| l == "-s fake shell settings put global jrgps_feed 1")
     );
-    // set_point: 8 位小数 + accuracy "5.0" (Python str() 格式)
+    // set_point: 8 decimal places + accuracy "5.0" (Python str() format).
     assert!(
         lines
             .iter()
@@ -121,7 +120,7 @@ async fn settings_channel_argv_matches_rs() {
             .iter()
             .any(|l| l == "-s fake shell settings put global jrpos 22.93012346,113.85800000,7.5")
     );
-    // clear: feed=0 + 删 jrpos, 两步都在
+    // Clear: sets `jrgps_feed=0` and deletes `jrpos`.
     assert!(
         lines
             .iter()
@@ -136,7 +135,7 @@ async fn settings_channel_argv_matches_rs() {
 
 #[tokio::test]
 async fn testprovider_channel_argv_matches_rs() {
-    // ETXTBSY 防护: 假脚本创建与 spawn 全进程串行
+    // Serialize fake-script creation and exec across tests to avoid ETXTBSY.
     let _guard = TEST_LOCK.lock().await;
     let fake = FakeAdb::new("testprovider");
     let mut channel = connect(
@@ -157,7 +156,7 @@ async fn testprovider_channel_argv_matches_rs() {
     channel.shutdown().await.expect("shutdown");
 
     let lines = fake.lines();
-    // connect: help 含 set-test-provider-location → testprovider 分支
+    // Connect probe: `help` advertises `set-test-provider-location` -> selects testprovider channel.
     assert!(lines.iter().any(|l| l == "-s fake shell cmd location help"));
     assert!(
         lines
@@ -172,7 +171,7 @@ async fn testprovider_channel_argv_matches_rs() {
     assert!(lines.iter().any(|l| {
         l == "-s fake shell appops set com.android.shell android:mock_location allow"
     }));
-    // set_point 首次: add (带 4 个能力旗标, android.py:201) + enable + location
+    // First set_point: add provider (with all 4 capability flags) + enable + set location.
     assert!(lines.iter().any(|l| {
         l == "-s fake shell cmd location providers add-test-provider gps --requiresSatellite --supportsAltitude --supportsSpeed --supportsBearing"
     }));
@@ -182,7 +181,7 @@ async fn testprovider_channel_argv_matches_rs() {
     assert!(lines.iter().any(|l| {
         l == "-s fake shell cmd location providers set-test-provider-location gps --location 22.93012346,113.85800000 --accuracy 5.0"
     }));
-    // 第二次 set_point 不再 add (provider 已注册, android.py:200-203)
+    // Second set_point reuses the already-registered provider without re-adding.
     assert_eq!(
         lines
             .iter()
@@ -190,13 +189,13 @@ async fn testprovider_channel_argv_matches_rs() {
             .count(),
         1
     );
-    // clear: 拆 provider
+    // Clear removes the registered test provider.
     assert!(
         lines
             .iter()
             .any(|l| { l == "-s fake shell cmd location providers remove-test-provider gps" })
     );
-    // shutdown: 还原 connect 前记录的 appops 原值 "default" (android.py:244-245)
+    // Shutdown restores the original `mock_location` appop ("default") captured at connect.
     assert!(lines.iter().any(|l| {
         l == "-s fake shell appops set com.android.shell android:mock_location default"
     }));

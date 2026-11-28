@@ -1,8 +1,8 @@
-//! M2 多设备 fleet API (`/api/fleet/*`) 与设备登记表 (`/api/registry`)。
+//! Multi-device fleet API (`/api/fleet/*`) and device registry (`/api/registry`).
 //!
-//! 语义基准: `reference/webui/main.py` (prepare/face/step-cadence/registry) 与
-//! `docs/background/protocol.md` §5。所有会话动作经 [`jr_engine::Fleet`] 定位到
-//! 对应 [`jr_engine::Handle`], 响应沿用 M1 [`crate::dto::StatusDto`] 形态。
+//! Behavioral baseline: `reference/webui/main.py` (prepare/face/step-cadence/registry)
+//! and `docs/background/protocol.md` §5. Per-session actions route through
+//! [`jr_engine::Fleet`] to the target [`jr_engine::Handle`] and reuse [`StatusDto`].
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -33,21 +33,21 @@ use crate::{
     object_parse_error, optional_name, parse_route_points, position_point,
 };
 
-/// 人脸源图下限 — webui main.py:118 (`1000 < len(raw)`).
+/// Minimum decoded face image size in bytes (`main.py:118`).
 const FACE_MIN_BYTES: usize = 1_000;
-/// 人脸源图上限 — webui main.py:118 (`len(raw) < 20_000_000`).
+/// Maximum decoded face image size in bytes (`main.py:118`).
 const FACE_MAX_BYTES: usize = 20_000_000;
-/// 人脸文件名 stem 最大长度 — main.py:20 `^[A-Za-z0-9._-]{1,64}$`。
+/// Maximum face filename stem length (`^[A-Za-z0-9._-]{1,64}$`).
 const FACE_STEM_MAX: usize = 64;
-/// 守卫默认轮询间隔 — face_watch.py `--interval 1.5`。
+/// Default face-guard polling interval (`--interval 1.5`).
 const GUARD_INTERVAL: Duration = Duration::from_millis(1_500);
-/// 直连 adb 步骤超时 (与 jr-adb 统一子命令超时一致)。
+/// Direct ADB command timeout (matches `jr-adb` subcommand timeout).
 const STEP_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// `GET /api/fleet` — active + 会话快照 + RS 发现映射 + 登记表 + 守卫快照。
+/// `GET /api/fleet` — active key, sorted sessions, discovered devices, WiFi mDNS, registry, and guards.
 pub(crate) async fn get_fleet(State(state): State<Arc<AppState>>) -> Response {
     let mut sessions = state.fleet.sessions();
-    // HashMap 会话序不稳定 — 响应按 key 排序, 便于 GUI/脚本比对。
+    // Stabilize HashMap iteration order by sorting sessions on key for deterministic output.
     sessions.sort_by(|left, right| left.key.cmp(&right.key));
     let sessions: Vec<Value> = sessions
         .into_iter()
@@ -64,8 +64,8 @@ pub(crate) async fn get_fleet(State(state): State<Arc<AppState>>) -> Response {
             .devices()
             .iter()
             .map(|info| {
-                // 暴露登记表视角的物理序列号 (getprop → mDNS 反查),
-                // 前端据此把 IP/mDNS/USB 条目合并成同一台设备。
+                // Expose registry-level hardware serial (getprop -> mDNS reverse lookup)
+                // so the frontend can merge IP/mDNS/USB entries for the same device.
                 let serial = discovery.registry_serial_of(&info.serial);
                 serde_json::to_value(DeviceDto::new(info).with_serial(serial))
                     .unwrap_or(Value::Null)
@@ -97,8 +97,8 @@ pub(crate) async fn get_fleet(State(state): State<Arc<AppState>>) -> Response {
     }))
 }
 
-/// `POST /api/fleet/pair {address, code}` — 无线调试配对 (Android 11+ mDNS)。
-/// 成功后前端对 `_adb-tls-connect` 服务调用 `/api/fleet/connect {address}`。
+/// `POST /api/fleet/pair {address, code}` — Android 11+ wireless debugging pairing.
+/// On success, the caller connects via `/api/fleet/connect {address}` on `_adb-tls-connect`.
 pub(crate) async fn post_fleet_pair(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
     let data = match parse_object(&body) {
         Ok(data) => data,
@@ -123,7 +123,7 @@ pub(crate) async fn post_fleet_pair(State(state): State<Arc<AppState>>, body: By
     }
 }
 
-/// `POST /api/fleet/connect` — 新会话; 重复 key/物理设备冲突 → 400。
+/// `POST /api/fleet/connect` — opens a session; duplicate key or physical device returns 400.
 pub(crate) async fn post_fleet_connect(
     State(state): State<Arc<AppState>>,
     body: Bytes,
@@ -150,7 +150,7 @@ pub(crate) async fn post_fleet_connect(
     }
 }
 
-/// `POST /api/fleet/{key}/disconnect` — 幂等移除会话 (并停掉该 key 的守卫)。
+/// `POST /api/fleet/{key}/disconnect` — idempotently tears down the session and its face guard.
 pub(crate) async fn post_fleet_disconnect(
     State(state): State<Arc<AppState>>,
     UrlPath(key): UrlPath<String>,
@@ -197,7 +197,7 @@ pub(crate) async fn post_fleet_stop(
     fleet_action(&state, &key, &body, Action::Stop).await
 }
 
-/// 会话动作: 解析 body → 定位会话 → 状态机裁决 → status DTO。
+/// Per-session action helper: validate JSON object -> lookup handle -> dispatch -> StatusDto.
 async fn fleet_action(state: &AppState, key: &str, body: &Bytes, action: Action) -> Response {
     if let Some(response) = object_parse_error(body) {
         return response;
@@ -233,7 +233,7 @@ pub(crate) async fn post_fleet_position(
     )
 }
 
-/// `POST /api/fleet/{key}/import` — GPX 解析 (不触碰状态机), 返回路线点。
+/// `POST /api/fleet/{key}/import` — parses GPX without mutating session state and returns points.
 pub(crate) async fn post_fleet_import(
     State(state): State<Arc<AppState>>,
     UrlPath(key): UrlPath<String>,
@@ -263,7 +263,7 @@ pub(crate) async fn post_fleet_import(
     json_ok(&ImportDto::new(points, name))
 }
 
-/// `POST /api/fleet/{key}/route` — 替换该会话路线。
+/// `POST /api/fleet/{key}/route` — replaces the session's active route.
 pub(crate) async fn post_fleet_route(
     State(state): State<Arc<AppState>>,
     UrlPath(key): UrlPath<String>,
@@ -293,8 +293,8 @@ pub(crate) async fn post_fleet_route(
     )
 }
 
-/// `POST /api/fleet/{key}/face` — main.py:95-136 等价:
-/// 文件名/大小校验 → 落盘 `face_dir` → magick 裁图 + push (`jr_preset::push_face`)。
+/// `POST /api/fleet/{key}/face` — validates filename/size, persists source image under
+/// `face_dir`, then crops and pushes via ImageMagick (`jr_preset::push_face`).
 pub(crate) async fn post_fleet_face(
     State(state): State<Arc<AppState>>,
     UrlPath(key): UrlPath<String>,
@@ -333,8 +333,8 @@ pub(crate) async fn post_fleet_face(
             return ApiError::bad_request(format!("无法写入人脸图: {error}")).into_response();
         }
     };
-    // 先确认 ImageMagick 可用再调用 push_face (缺失时给可比对的错误文本);
-    // jr-preset 内部仍会独立解析同一配置链。
+    // Pre-check ImageMagick availability to surface a predictable error before invoking
+    // push_face (which resolves the same binary lookup chain internally).
     if find_magick().is_none() {
         return ApiError::bad_request(
             "未找到 magick (ImageMagick), 设置 RUNST_MAGICK 或安装 magick 后重试",
@@ -344,9 +344,9 @@ pub(crate) async fn post_fleet_face(
     let serial = handle.status().udid.unwrap_or(key.clone());
     match push_face(&state.adb, &serial, &face_path).await {
         Ok(detail) => {
-            // WebUI main.py:134: 推送成功后登记表 face 指向落盘源图。
-            // 无线会话 udid 是 IP:port — 用发现层解析出的物理序列号匹配登记行
-            // (行不存在则新建, 否则守卫/下次接入找不到人脸)。
+            // Sync registry `face` to the persisted source path after a successful push.
+            // Resolve hardware serial for wireless `IP:port` sessions so existing rows match
+            // (or upsert a new row so guards and future runs can locate the face image).
             let physical = physical_serial(&state, &serial);
             let face_text = face_path.display().to_string();
             let alias = upsert_registry_face(&state, &physical, &serial, &face_text);
@@ -354,7 +354,7 @@ pub(crate) async fn post_fleet_face(
                 "ok": true,
                 "detail": detail,
                 "face": face_text,
-                // 登记表是否成功关联 (false = 物理序列号未解析, 仅本次推送生效)
+                // Whether the push was linked to a registry row (false if hardware serial was unresolved).
                 "registry_linked": alias.is_some(),
             });
             if let Some(alias) = alias {
@@ -366,7 +366,7 @@ pub(crate) async fn post_fleet_face(
     }
 }
 
-/// 登记表用的物理序列号 (getprop → mDNS 反查; 都失败回落 udid)。
+/// Resolves hardware serial for registry lookup (getprop -> mDNS; falls back to `udid`).
 fn physical_serial(state: &AppState, udid: &str) -> String {
     state
         .fleet
@@ -375,9 +375,9 @@ fn physical_serial(state: &AppState, udid: &str) -> String {
         .unwrap_or_else(|| udid.to_owned())
 }
 
-/// 人脸登记: 匹配到行就更新; 匹配不到且能确定物理序列号 (USB 或已解析)
-/// 则新建行, wifi 指向当前 IP:port。解析失败 (物理序列号仍是 IP) 时不建
-/// 垃圾行, 返回 None。返回 alias。
+/// Updates the matching registry entry's `face` path, or inserts a new entry when
+/// a real hardware serial is known (USB or resolved). Skips inserting a junk IP-only
+/// entry if resolution failed and returns `None`; otherwise returns the entry alias.
 fn upsert_registry_face(
     state: &AppState,
     physical: &str,
@@ -396,7 +396,7 @@ fn upsert_registry_face(
     if !resolvable {
         return None;
     }
-    // 无匹配行 → upsert 新行 (alias 由物理序列号派生)。
+    // No matching row -> upsert a new entry with an alias derived from the hardware serial.
     let mut doc = load_doc_or_default(&state.registry);
     let alias = format!("dev_{}", physical.to_lowercase());
     let entry = DeviceEntry {
@@ -423,8 +423,8 @@ fn upsert_registry_face(
     Some(alias)
 }
 
-/// `POST /api/fleet/{key}/step-cadence` — `{cadence 80..220}` 写
-/// `jrstep_cadence` + `jrstep_on=1` (main.py:139-169 的 adb 部分)。
+/// `POST /api/fleet/{key}/step-cadence` — validates `cadence` in `80..=220`, writes
+/// `jrstep_cadence` and `jrstep_on=1` via ADB, and syncs the registry entry.
 pub(crate) async fn post_fleet_step_cadence(
     State(state): State<Arc<AppState>>,
     UrlPath(key): UrlPath<String>,
@@ -465,7 +465,7 @@ pub(crate) async fn post_fleet_step_cadence(
     {
         return ApiError::bad_request(error.to_string()).into_response();
     }
-    // WebUI main.py:165: 写入成功后同步登记表 cadence。
+    // Best-effort sync of registry cadence after device settings update.
     let alias = update_registry_entry(&state, &serial, |entry| {
         entry.cadence = u32::try_from(cadence).unwrap_or(entry.cadence);
     });
@@ -480,8 +480,8 @@ pub(crate) async fn post_fleet_step_cadence(
     }))
 }
 
-/// `POST /api/fleet/{key}/settings` — 指定会话应用 7 字段整包 (RS `/api/settings`
-/// 语义), 成功返回该会话 status DTO (与其它 per-key 动作一致)。
+/// `POST /api/fleet/{key}/settings` — applies the full 7-field settings payload to a
+/// specific session (same semantics as `/api/settings`) and returns its `StatusDto`.
 pub(crate) async fn post_fleet_settings(
     State(state): State<Arc<AppState>>,
     UrlPath(key): UrlPath<String>,
@@ -506,7 +506,7 @@ pub(crate) async fn post_fleet_settings(
     )
 }
 
-/// `POST /api/fleet/{key}/guard-start` — 启动人脸验证弹窗守卫。
+/// `POST /api/fleet/{key}/guard-start` — starts (or replaces) the face-dialog guard.
 pub(crate) async fn post_fleet_guard_start(
     State(state): State<Arc<AppState>>,
     UrlPath(key): UrlPath<String>,
@@ -528,7 +528,7 @@ pub(crate) async fn post_fleet_guard_start(
     json_ok(&json!({ "ok": true, "report": report }))
 }
 
-/// `POST /api/fleet/{key}/guard-stop` — 停止并移除守卫 (幂等)。
+/// `POST /api/fleet/{key}/guard-stop` — idempotently stops and removes the face guard.
 pub(crate) async fn post_fleet_guard_stop(
     State(state): State<Arc<AppState>>,
     UrlPath(key): UrlPath<String>,
@@ -545,8 +545,8 @@ pub(crate) async fn post_fleet_guard_stop(
     json_ok(&json!({ "ok": true }))
 }
 
-/// `POST /api/fleet/prepare` — main.py:172-218:
-/// 播放冲突检查 (409) → registry 参数或未登记默认 → `jr_preset::preset`。
+/// `POST /api/fleet/prepare` — rejects with 409 if the device is actively playing,
+/// then runs `jr_preset::preset` with registry params (or defaults if unregistered).
 pub(crate) async fn post_prepare(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
     let data = match parse_object(&body) {
         Ok(data) => data,
@@ -573,7 +573,7 @@ pub(crate) async fn post_prepare(State(state): State<Arc<AppState>>, body: Bytes
     }
 }
 
-/// `GET /api/registry` — main.py:297-299 形态 `{"devices": {alias: entry}}`。
+/// `GET /api/registry` — returns `{"devices": {alias: entry}}`.
 pub(crate) async fn get_registry(State(state): State<Arc<AppState>>) -> Response {
     match state.registry.load() {
         Ok(doc) => json_ok(&json!({ "devices": registry_object(&doc) })),
@@ -586,13 +586,13 @@ pub(crate) async fn get_registry(State(state): State<Arc<AppState>>) -> Response
     }
 }
 
-/// `POST /api/registry` — 整表保存 (jr-registry 自动备份), 校验失败 → 400。
+/// `POST /api/registry` — saves the full registry (auto-backed up); validation failure returns 400.
 pub(crate) async fn post_registry(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
     let data = match parse_object(&body) {
         Ok(data) => data,
         Err(error) => return error.into_response(),
     };
-    // 兼容 webui `{devices: {...}}` 与裸 `{alias: entry}` 两种整表形态。
+    // Accept both `{"devices": {...}}` and bare `{alias: entry}` full-table shapes.
     let devices = match data.get("devices") {
         Some(Value::Object(devices)) => devices.clone(),
         _ => data,
@@ -619,12 +619,12 @@ pub(crate) async fn post_registry(State(state): State<Arc<AppState>>, body: Byte
     }
 }
 
-/// 会话 key 不存在时的统一 400。
+/// Uniform 400 response when a session key does not exist.
 pub(crate) fn session_not_found(key: &str) -> Response {
     ApiError::bad_request(format!("no such session: {key}")).into_response()
 }
 
-/// registry 整表 → `{alias: entry}` JSON 对象 (排除 `_` 元数据键)。
+/// Converts registry entries to `{alias: entry}`, excluding `_`-prefixed metadata keys.
 fn registry_object(doc: &RegistryDoc) -> Map<String, Value> {
     let mut object = Map::new();
     for (alias, entry) in &doc.entries {
@@ -636,7 +636,7 @@ fn registry_object(doc: &RegistryDoc) -> Map<String, Value> {
     object
 }
 
-/// `/api/fleet` 的 registry 列表形态: `{alias, ...entry}`。
+/// Converts registry entries to the `/api/fleet` array shape: `{alias, ...entry}`.
 fn registry_entries(doc: &RegistryDoc) -> Vec<Value> {
     doc.entries
         .iter()
@@ -650,7 +650,7 @@ fn registry_entries(doc: &RegistryDoc) -> Vec<Value> {
         .collect()
 }
 
-/// 读登记表; 文件缺失/损坏时不阻断 fleet 聚合 (warn 后按空表)。
+/// Loads `devices.json`, degrading to an empty doc with a warning on read/parse failure.
 pub(crate) fn load_doc_or_default(registry: &Registry) -> RegistryDoc {
     match registry.load() {
         Ok(doc) => doc,
@@ -661,7 +661,7 @@ pub(crate) fn load_doc_or_default(registry: &Registry) -> RegistryDoc {
     }
 }
 
-/// 按 serial (或 wifi 主机前缀) 匹配登记条目 — main.py:196-200 语义。
+/// Looks up a registry entry by exact serial or matching WiFi host prefix.
 pub(crate) fn find_entry<'a>(doc: &'a RegistryDoc, serial: &str) -> Option<&'a DeviceEntry> {
     doc.entries
         .iter()
@@ -669,8 +669,8 @@ pub(crate) fn find_entry<'a>(doc: &'a RegistryDoc, serial: &str) -> Option<&'a D
         .find(|entry| matches_serial(entry, serial))
 }
 
-/// 更新 matched 登记条目并保存 — WebUI main.py:134/165 的 registry 同步语义。
-/// 返回 alias; 未登记或保存失败返回 `None` (best-effort, 调用方不因此失败)。
+/// Mutates and saves the matching registry entry (best-effort; returns `None` if
+/// unregistered or save fails without failing the caller).
 pub(crate) fn update_registry_entry(
     state: &AppState,
     serial: &str,
@@ -690,7 +690,7 @@ pub(crate) fn update_registry_entry(
     Some(alias)
 }
 
-/// serial 与条目匹配: USB serial 相等, 或输入是 `wifi主机:port` 且主机与登记一致。
+/// Matches an entry by exact USB serial or by `wifi_host:port` sharing the registered host.
 pub(crate) fn matches_serial(entry: &DeviceEntry, serial: &str) -> bool {
     if entry.serial == serial {
         return true;
@@ -707,7 +707,7 @@ pub(crate) fn matches_serial(entry: &DeviceEntry, serial: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(':'))
 }
 
-/// registry 条目 → preset 参数 (未登记设备用 [`PresetParams::default`])。
+/// Converts a registry entry into [`PresetParams`] (unregistered devices use defaults).
 pub(crate) fn preset_params(entry: &DeviceEntry) -> PresetParams {
     PresetParams {
         mode: entry.mode.clone(),
@@ -716,8 +716,8 @@ pub(crate) fn preset_params(entry: &DeviceEntry) -> PresetParams {
     }
 }
 
-/// main.py:112-117 的文件名校验: `stem` 为 1..=64 位 ASCII `[A-Za-z0-9._-]`,
-/// 扩展名 ∈ png/jpg/jpeg (大小写不敏感, 缺失回落 png)。
+/// Validates face filename (`main.py:112-117`): stem is 1..=64 ASCII `[A-Za-z0-9._-]`,
+/// extension is case-insensitive `png`/`jpg`/`jpeg` (defaults to `png` if omitted).
 fn face_name(name: &str) -> Result<(String, String), &'static str> {
     let (raw_stem, raw_ext) = match name.rsplit_once('.') {
         Some((stem, ext)) => (stem, ext),
@@ -735,7 +735,7 @@ fn face_name(name: &str) -> Result<(String, String), &'static str> {
     Ok((stem.to_owned(), ext))
 }
 
-/// 人脸源图落盘 — `<face_dir>/<stem>_ui_<unix 秒>.<ext>`, 重名追加序号。
+/// Persists face image to `<face_dir>/<stem>_ui_<unix_secs>.<ext>`, appending a counter on collision.
 fn save_face(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let stamp = SystemTime::now()
@@ -752,14 +752,14 @@ fn save_face(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> std::io::Result
     Ok(path)
 }
 
-/// 数值或数字字符串 — 对齐 main.py `int(payload.get("cadence") or 0)`。
+/// Parses a JSON integer or numeric string (mirrors `int(payload.get("cadence") or 0)`).
 fn loose_u64(value: &Value) -> Option<u64> {
     value
         .as_u64()
         .or_else(|| value.as_str()?.trim().parse().ok())
 }
 
-/// 解析 ImageMagick 可执行: `RUNST_MAGICK` (存在才用) → PATH `magick` → `/usr/bin/magick`。
+/// Resolves ImageMagick binary: `RUNST_MAGICK` (if file) -> `PATH/magick` -> `/usr/bin/magick`.
 fn find_magick() -> Option<PathBuf> {
     if let Some(configured) = std::env::var_os("RUNST_MAGICK") {
         let path = PathBuf::from(configured);
@@ -773,7 +773,7 @@ fn find_magick() -> Option<PathBuf> {
     })
 }
 
-/// PATH 中查找可执行文件 (仅做存在性判断 — 与 jr-preset 的配置链一致)。
+/// Locates an executable in `PATH` (existence check matching `jr-preset`).
 fn find_in_path(name: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths)
@@ -781,7 +781,7 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-/// 运行时不可达的编译期断言: 守卫句柄必须可跨 handler 共享。
+/// Compile-time Send + Sync guard for types shared across axum handlers.
 const _: () = {
     const fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<Arc<Mutex<HashMap<String, GuardHandle>>>>();

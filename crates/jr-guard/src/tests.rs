@@ -1,17 +1,17 @@
-//! jr-guard 测试 — 节点解析 / 弹窗判定 / 确定按钮选择 / 假 adb 整轮 (对照 face_watch.py)。
+//! jr-guard unit and fake-adb integration tests (mirrors `face_watch.py`).
 
 use super::*;
 
 static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// 样例 uiautomator dump — text 节点 / desc 节点 / 双「确定」/ 无 bounds 节点俱全。
-/// 期望解析结果:
-///   node0 ("", "", (540, 1200)) — 根节点, 空文案;
-///   node1 ("请完成本人验证以继续", "", (540, 940));
-///   node2 ("", "取消", (320, 1560));
-///   node3 ("", "确定", (760, 1560));
-///   node4 ("确定", "", (200, 2050));
-///   node5 无 bounds → 丢弃。
+/// Sample uiautomator XML covering text, content-desc, dual confirm buttons, and a bounds-less node.
+/// Expected parsed nodes:
+///   node0: ("", "", (540, 1200)) — root frame, empty text;
+///   node1: verify prompt text, center (540, 940);
+///   node2: cancel button via content-desc, center (320, 1560);
+///   node3: upper confirm button via content-desc, center (760, 1560);
+///   node4: lower confirm button via text, center (200, 2050);
+///   node5: no bounds -> dropped.
 const SAMPLE_XML: &str = r#"<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
 <hierarchy rotation="0">
   <node index="0" text="" class="android.widget.FrameLayout" content-desc="" bounds="[0,0][1080,2400]"/>
@@ -23,7 +23,7 @@ const SAMPLE_XML: &str = r#"<?xml version='1.0' encoding='UTF-8' standalone='yes
 </hierarchy>
 "#;
 
-/// 假 adb 对 `cat jrpatch.log` 的固定回读 (两行非空日志)。
+/// Canned `cat jrpatch.log` output returned by the fake adb script (two non-empty lines).
 const FAKE_LOG_TAIL: &str =
     "2026-01-01 10:00:00 patch loaded\n2026-01-01 10:00:01 dialog dismissed";
 
@@ -91,7 +91,7 @@ fn confirm_center_picks_lowest_confirm_button() {
 
 #[test]
 fn confirm_center_tie_keeps_first_and_none_when_absent() {
-    // face_watch.py:76 严格大于: 同 cy 保留先出现者。
+    // face_watch.py:76 uses strict `>`: ties on `cy` keep the first occurrence.
     let tie = vec![
         (String::new(), "确定".to_string(), (100, 800)),
         ("确定".to_string(), String::new(), (200, 800)),
@@ -100,7 +100,7 @@ fn confirm_center_tie_keeps_first_and_none_when_absent() {
     assert_eq!(confirm_center(&[]), None, "无「确定」节点返回 None");
 }
 
-/// 假 adb 整轮 — 依赖可执行 shell 脚本 (unix)。
+/// End-to-end guard cycle against an executable fake adb shell script (Unix only).
 #[cfg(unix)]
 mod fake_adb_round {
     use std::path::{Path, PathBuf};
@@ -109,16 +109,17 @@ mod fake_adb_round {
 
     use super::*;
 
-    /// 生成假 adb 可执行脚本。`stop_after_tap=true`: 首次 tap 后 dump 开始失败,
-    /// 冻结后续轮次使 taps 恰为 1; `false`: dump 恒失败 (整轮跳过容错路径)。
-    /// 返回 (脚本路径, tap 记录文件路径)。
+    /// Writes an executable fake `adb` script. When `stop_after_tap` is `true`, subsequent
+    /// `uiautomator dump` calls fail after the first tap so `taps` stabilizes at 1; when `false`,
+    /// every dump fails to exercise the fault-tolerant skip path.
+    /// Returns `(script_path, tap_log_path)`.
     fn write_fake_adb(dir: &Path, stop_after_tap: bool) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
 
         let xml_file = dir.join("ui_face.xml");
         std::fs::write(&xml_file, SAMPLE_XML).expect("写入样例 XML");
         let tap_file = dir.join("taps.txt");
-        // 模板插值需要 Display — 路径以字符串形式进脚本 (tempdir 路径无引号)。
+        // Format paths as strings for shell interpolation (tempdir paths contain no single quotes).
         let xml_path = xml_file.display().to_string();
         let tap_path = tap_file.display().to_string();
         let dump_branch = if stop_after_tap {
@@ -157,8 +158,8 @@ esac
         (script_path, tap_file)
     }
 
-    /// watch 等待谓词成立, 超时 panic。borrow 不跨 await — 避免与守卫任务的
-    /// send_modify 互锁。
+    /// Waits on the watch receiver until `ready` holds, panicking on timeout.
+    /// Clones the snapshot before awaiting so the borrow never crosses `.await` (avoids deadlock with `send_modify`).
     async fn wait_for(
         report_rx: &mut tokio::sync::watch::Receiver<GuardReport>,
         ready: impl Fn(&GuardReport) -> bool,
@@ -180,7 +181,7 @@ esac
 
     #[tokio::test]
     async fn spawn_taps_lowest_confirm_and_records_log_tail() {
-        // ETXTBSY 防护: 假脚本创建与 spawn 全进程串行
+        // Serialize script creation + spawn across the test process to prevent Linux ETXTBSY.
         let _guard = TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().expect("创建临时目录");
         let (adb_script, tap_log) = write_fake_adb(dir.path(), true);
@@ -206,7 +207,7 @@ esac
         wait_for(&mut report_rx, |report| !report.running, "停止守卫").await;
         assert!(!handle.report().running, "退出后 running 应为 false");
 
-        // 首条 tap 记录: 最下方「确定」中心 (bounds [100,2000][300,2100] → 200,2050)。
+        // First tap must hit the bottom-most confirm button (bounds [100,2000][300,2100] -> 200, 2050).
         let taps = std::fs::read_to_string(&tap_log).expect("读取 tap 记录");
         let first_tap = taps.lines().next().expect("tap 记录不应为空");
         assert_eq!(
@@ -217,7 +218,7 @@ esac
 
     #[tokio::test]
     async fn spawn_skips_round_when_dump_fails() {
-        // ETXTBSY 防护: 假脚本创建与 spawn 全进程串行
+        // Serialize script creation + spawn across the test process to prevent Linux ETXTBSY.
         let _guard = TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().expect("创建临时目录");
         let (adb_script, _tap_log) = write_fake_adb(dir.path(), false);
@@ -227,7 +228,7 @@ esac
             "FAKE".to_string(),
             Duration::from_millis(50),
         );
-        // 跑过数轮后仍应零点击、无命中记录。
+        // After several poll intervals, tap count and hit metadata must still be empty.
         tokio::time::sleep(Duration::from_millis(400)).await;
         let report = handle.report();
         assert_eq!(report.taps, 0, "dump 失败轮次不应点击: {report:?}");

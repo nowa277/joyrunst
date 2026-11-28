@@ -1,30 +1,28 @@
-//! CPython `random` 模块兼容的 MT19937 — 轨迹对齐 RS 的必需件。
+//! CPython-compatible MT19937 PRNG for bit-exact trajectory parity with the Python reference.
 //!
-//! RS 的确定性来自 Python `random.Random`:
-//! - 整数种子 (motion.py:78): `Random(seed)` = MT19937 `init_by_array([seed])`
-//! - 字符串种子 (motion.py:54 `Random(f"lateral:{seed}")`): CPython `random.py` 的
-//!   `seed()` 先取 `sha512(utf8(key))`, 组成大端整数
-//!   `int.from_bytes(key + digest, "big")`, 再按 little-endian 32 位字喂给
-//!   `init_by_array` (即 CPython `random_seed` 的整数分支)
-//! - `random()` = `genrand_res53` (两个 27/26 位输出拼接的 53 位浮点)
+//! Reference determinism comes from Python `random.Random`:
+//! - Integer seed (`motion.py:78`): `Random(seed)` -> MT19937 `init_by_array([seed])`
+//! - String seed (`motion.py:54`, `Random(f"lateral:{seed}")`): CPython `random.py`
+//!   version-2 seeding appends `sha512(utf8(key))`, decodes `key || digest` as a big-endian
+//!   integer, and feeds its little-endian 32-bit words to `init_by_array`.
+//! - `random()`: `genrand_res53`, combining 27-bit and 26-bit draws into a 53-bit IEEE 754 f64.
 //!
-//! 算法参考 CPython `_randommodule.c` (MT19937, 624 状态字)。
-//! 实现必须与 Python 输出逐位一致 (golden 测试锁定)。
+//! Mirrors CPython `_randommodule.c` (624-word state); bit-exactness is locked by golden tests.
 
 use sha2::{Digest, Sha512};
 
-/// MT19937 状态字数 (CPython `_randommodule.c` 的 `N`)。
+/// MT19937 state vector length (`N` in CPython `_randommodule.c`).
 const N: usize = 624;
-/// 位移参数 (CPython `_randommodule.c` 的 `M`)。
+/// Middle word offset (`M` in CPython `_randommodule.c`).
 const M: usize = 397;
-/// 状态混合常数 (CPython `_randommodule.c` 的 `MATRIX_A`)。
+/// Twist matrix constant (`MATRIX_A` in CPython `_randommodule.c`).
 const MATRIX_A: u32 = 0x9908_b0df;
-/// 高位掩码 (CPython `_randommodule.c` 的 `UPPER_MASK`)。
+/// Most-significant-bit mask (`UPPER_MASK` in CPython `_randommodule.c`).
 const UPPER_MASK: u32 = 0x8000_0000;
-/// 低位掩码 (CPython `_randommodule.c` 的 `LOWER_MASK`)。
+/// Lower 31-bit mask (`LOWER_MASK` in CPython `_randommodule.c`).
 const LOWER_MASK: u32 = 0x7fff_ffff;
 
-/// 与 `random.Random(seed: int | str)` 等价的确定性 RNG。
+/// Deterministic PRNG matching Python `random.Random(seed: int | str)`.
 #[derive(Debug, Clone)]
 pub struct PyRandom {
     mt: [u32; N],
@@ -32,10 +30,10 @@ pub struct PyRandom {
 }
 
 impl PyRandom {
-    /// 整数种子 (≥0, 与 RS random_seed 0..2147483647 对齐)。
+    /// Seeds from a non-negative 32-bit integer (matches `random_seed` range `0..=2147483647`).
     #[must_use]
     pub fn new(seed: u32) -> Self {
-        // CPython random_seed: |int| 分解为 little-endian 32 位字, < 2^32 时恰为 [seed]。
+        // CPython random_seed splits |int| into little-endian u32 words; for < 2^32 that is [seed].
         let mut rng = Self {
             mt: [0; N],
             index: 0,
@@ -44,17 +42,17 @@ impl PyRandom {
         rng
     }
 
-    /// 字符串种子: `int.from_bytes(key + sha512(key), "big")` → 32 位 LE 字 → init_by_array
-    /// (CPython `random.py` `seed()` version-2 字符串分支)。
+    /// Seeds from a string using CPython `random.py` version-2 seeding:
+    /// `int.from_bytes(key + sha512(key), "big")` -> little-endian u32 words -> `init_by_array`.
     #[must_use]
     pub fn from_str_seed(key: &str) -> Self {
         let bytes = key.as_bytes();
         let digest = Sha512::digest(bytes);
-        // digest 是整数的低位部分 (拼接在后), key 字节是高位部分。
+        // digest occupies the low-order bytes (appended after key); reverse for little-endian layout.
         let mut little_endian = Vec::with_capacity(bytes.len() + digest.len());
         little_endian.extend(digest.iter().rev());
         little_endian.extend(bytes.iter().rev());
-        // 高位补零到 4 字节对齐; 补零数 ≤ 3, 不改变 32 位字数 (CPython keyused)。
+        // Pad high bytes to a 4-byte boundary (<= 3 zero bytes, preserving CPython keyused word count).
         while little_endian.len() % 4 != 0 {
             little_endian.push(0);
         }
@@ -72,14 +70,14 @@ impl PyRandom {
         rng
     }
 
-    /// `random()` — genrand_res53, 返回 [0, 1) 双精度 (CPython 精确舍入)。
+    /// Draws a 53-bit uniform f64 in `[0, 1)` via CPython `genrand_res53`.
     pub fn random(&mut self) -> f64 {
         let a = f64::from(self.genrand_u32() >> 5);
         let b = f64::from(self.genrand_u32() >> 6);
         (a * 67_108_864.0 + b) * (1.0 / 9_007_199_254_740_992.0)
     }
 
-    /// 下一个 32 位原始输出 (调试/测试用)。
+    /// Draws the next raw 32-bit MT19937 word (exposed for testing/debugging).
     pub fn genrand_u32(&mut self) -> u32 {
         if self.index >= N {
             for kk in 0..N - M {
@@ -103,7 +101,7 @@ impl PyRandom {
         y
     }
 
-    /// CPython `init_genrand`: 线性同余铺设 624 个状态字。
+    /// CPython `init_genrand`: populates the 624-word state via an LCG.
     fn init_genrand(&mut self, seed: u32) {
         self.mt[0] = seed;
         for i in 1..N {
@@ -114,7 +112,7 @@ impl PyRandom {
         self.index = N;
     }
 
-    /// CPython `init_by_array`: 用种子字重铺状态 (整数与字符串种子共用入口)。
+    /// CPython `init_by_array`: mixes key words into the state (shared by int and str seeds).
     fn init_by_array(&mut self, key: &[u32]) {
         self.init_genrand(19650218);
         let mut i = 1;
@@ -143,13 +141,13 @@ impl PyRandom {
                 i = 1;
             }
         }
-        // MSB 为 1, 保证非零初始状态。
+        // Force MSB=1 to guarantee a non-zero initial state.
         self.mt[0] = 0x8000_0000;
         self.index = N;
     }
 }
 
-/// `y & 1` 非零时混入 `MATRIX_A` (mag01 查表的分支形式)。
+/// Branching equivalent of CPython's `mag01[y & 1]` lookup.
 fn twist(y: u32) -> u32 {
     if y & 1 != 0 { MATRIX_A } else { 0 }
 }

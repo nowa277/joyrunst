@@ -1,21 +1,20 @@
-//! 运行期拟真层 (服务端) — GPS 精度游走 + 偶发减速带。
+//! Server-side runtime realism layer: GPS accuracy drift and intermittent pace dips.
 //!
-//! 位置拟真 (配速相位 / 横向噪声) 由 [`jr_core::Motion`] 承担 (与 RS 1:1, 不动);
-//! 本模块补的是 RS 没有、runst 追加的两个维度 — 恒定精度与全程匀速配速是服务端
-//! 轨迹分析里最强的机器特征:
-//! - 精度随时间缓变 (模拟天空条件 / 楼宇遮挡变化), 因子乘在 provider 基准精度上;
-//! - 偶发减速带 (25~60s 降速至 45%~70%), 模拟真实跑步的驻足 / 减速瞬间。
+//! Core kinematic variation (pace phase and lateral noise) lives in [`jr_core::Motion`].
+//! This module adds two joyrunst-specific dimensions that eliminate strong synthetic signatures
+//! (constant accuracy and flat pace):
+//! - Slowly drifting accuracy multiplier simulating changing sky visibility and urban canyon effects.
+//! - Intermittent pace dips (25-60 s decelerations down to 45%-75%) mimicking natural slowdowns.
 //!
-//! 海拔不在这里: 真机实测 vivo `cmd location` 不支持 `--altitude`, testprovider
-//! 通道的海拔由设备端 jrpatch v10.1 (地形合成 + getAltitude 兜底) 补齐。
+//! Altitude is intentionally excluded here: on-device `cmd location` lacks `--altitude` support
+//! on some ROMs, so altitude synthesis is handled on the device side.
 //!
-//! 两个维度都只由 `random_seed` 决定 (可复现), 而 seed 每跑随机化 (pipeline),
-//! 于是同一条路线每天的轨迹不再完全重合。
+//! Both dimensions are deterministically seeded by `random_seed` (randomized per run upstream),
+//! ensuring repeat runs on the same route never produce identical tracks.
 
 use jr_core::pyrandom::PyRandom;
 
-/// 慢变标量: 段内 uniform 随机目标 + smoothstep 插值, 拐点处斜率连续
-/// (与 Motion 的 LateralNoise 同形态, 但参数由本模块自定)。
+/// Smoothstep-interpolated random walk between piecewise-uniform targets with zero slope at knots.
 struct Walk {
     rng: PyRandom,
     lo: f64,
@@ -47,7 +46,7 @@ impl Walk {
         }
     }
 
-    /// t 必须单调不减; 同一 t 重复采样返回同值 (幂等)。
+    /// Requires monotonically non-decreasing `t`; repeated samples at the same `t` are idempotent.
     fn sample(&mut self, t: f64) -> f64 {
         while t >= self.end {
             self.start = self.end;
@@ -61,8 +60,8 @@ impl Walk {
     }
 }
 
-/// 偶发减速带: 首带在 180~420s, 间隔 240~660s, 宽 25~60s, 中心降至 0.45~0.75;
-/// sin² 钟形保证速度进出不突变。有状态 (带尾到达时排下一次), 只应在 tick 采样。
+/// Intermittent pace dips: first dip at 180-420 s, spacing 240-660 s, width 25-60 s, trough 0.45-0.75.
+/// Uses a `sin^2` bell curve for smooth entry/exit; stateful across ticks.
 struct Dips {
     rng: PyRandom,
     next_start: f64,
@@ -109,7 +108,7 @@ impl Dips {
     }
 }
 
-/// 每跑一个实例 (start 时随 motion 一起创建), 种子取 `Settings::random_seed`。
+/// Per-run realism generator instantiated alongside [`jr_core::Motion`] using `Settings::random_seed`.
 pub struct Realism {
     accuracy: Walk,
     dips: Dips,
@@ -119,18 +118,18 @@ impl Realism {
     #[must_use]
     pub fn new(seed: i64) -> Self {
         Self {
-            // 精度因子 0.7~1.9: 基准 5m 时落 3.5~9.5m, 目标每 10~25s 换一次。
+            // Accuracy multiplier in [0.7, 1.9] (3.5-9.5 m at 5 m base), retargeted every 10-25 s.
             accuracy: Walk::new("acc", seed, 0.7, 1.9, 10.0, 25.0),
             dips: Dips::new(seed),
         }
     }
 
-    /// 精度漂移因子 ∈ [0.7, 1.9], 乘在各 provider 的基准精度上 (channel 侧再钳 ≥3m)。
+    /// Returns the accuracy drift multiplier in `[0.7, 1.9]` (channel clamps final accuracy to >=3 m).
     pub fn accuracy_factor(&mut self, t: f64) -> f64 {
         self.accuracy.sample(t)
     }
 
-    /// 播放速度倍率: 常态 1.0, 减速带中心降至 [0.45, 0.75]。t 为播放经过秒数。
+    /// Returns the playback speed multiplier: `1.0` normally, dipping to `[0.45, 0.75]` at trough. `t` is elapsed seconds.
     pub fn speed_factor(&mut self, t: f64) -> f64 {
         self.dips.sample(t)
     }

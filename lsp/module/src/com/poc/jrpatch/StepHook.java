@@ -9,25 +9,27 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
 /**
- * 计步合成器 (模块 v2)
+ * Synthetic pedometer engine (module v2).
  *
- * 逆向依据 (jadx v1.1.21 / smali classes4):
- *   L0.a  pedometer 插件; init 后建两个 EventChannel:
- *         "step_detection" -> L0.c(binding, 18) 每步发 1
- *         "step_count"     -> L0.c(binding, 19) 发开机累计步数
- *   L0.c  字段: a=L0.b listener, b=SensorManager, c=Sensor, d=String 通道名("StepDetection"/"StepCount")
- *   L0.c.onListen(Object, EventSink) 注册真实传感器
- *   L0.b.onSensorChanged(SensorEvent) -> values[0] 直接 success() 给 Dart
+ * Reverse-engineering notes (jadx v1.1.21 / smali classes4):
+ *   L0.a  Flutter pedometer plugin; creates two EventChannels on init:
+ *           "step_detection" -> L0.c(binding, 18) emits 1 per step
+ *           "step_count"     -> L0.c(binding, 19) emits cumulative steps since boot
+ *   L0.c  fields: a=L0.b listener, b=SensorManager, c=Sensor, d=String ("StepDetection"/"StepCount")
+ *   L0.c.onListen(Object, EventSink) registers the hardware sensor listener
+ *   L0.b.onSensorChanged(SensorEvent) forwards values[0] directly to Dart via sink.success()
  *
- * 策略:
- *   1) hook L0.c.onListen: 捕获 EventSink; hook onCancel 释放
- *   2) hook L0.b.onSensorChanged: 默认屏蔽真实传感器 (防手摇双计), jrstep_real=1 放行
- *   3) 合成引擎线程: 按步频累积步数, 主线程 post 到 sink
- *   4) 远程调参 (adb shell settings put global KEY VAL), 每秒热读:
- *        jrstep_on       1/0  合成开关 (默认 1)
- *        jrstep_cadence  步/分 (默认 118)
- *        jrstep_real     1/0  放行真实传感器 (默认 0)
- *        jrstep_base     累计初值 (默认 0 = 自动取时间派生值)
+ * Strategy:
+ *   1) Hook L0.c.onListen/onCancel to capture and release EventSinks.
+ *   2) Hook L0.b.onSensorChanged to suppress hardware sensor events while synthesis is
+ *      active (prevents double-counting; jrstep_real=1 re-enables passthrough).
+ *   3) Background engine integrates configured cadence with slight organic jitter and
+ *      posts step events onto the main looper.
+ *   4) Hot-reloaded every second from Settings.Global (adb shell settings put global KEY VAL):
+ *        jrstep_on       1/0        master synthesis switch (default 1)
+ *        jrstep_cadence  steps/min  target cadence (default 118)
+ *        jrstep_real     1/0        pass through real sensor events (default 0)
+ *        jrstep_base     int        initial cumulative count (0 = time-derived seed)
  */
 public final class StepHook {
     private static final String TAG = "JRPatch";
@@ -51,7 +53,7 @@ public final class StepHook {
     private StepHook() {}
 
     public static void install(ClassLoader cl) {
-        // app context
+        // Capture application context on Flutter engine attachment.
         try {
             XposedHelpers.findAndHookMethod(CLS_A, cl, "onAttachedToEngine",
                     "io.flutter.embedding.engine.plugins.FlutterPlugin$FlutterPluginBinding",
@@ -67,7 +69,7 @@ public final class StepHook {
             JrLog.w("L0.a hook FAIL: " + t);
         }
 
-        // 通道监听开始 -> 抓 sink 并启动合成
+        // Capture EventChannel sinks on listen and stop synthesis once all sinks cancel.
         try {
             XposedHelpers.findAndHookMethod(CLS_C, cl, "onListen",
                     Object.class, "io.flutter.plugin.common.EventChannel$EventSink",
@@ -109,16 +111,16 @@ public final class StepHook {
             JrLog.w("L0.c hook FAIL: " + t);
         }
 
-        // 真实传感器事件屏蔽 (安全设计: 只在合成真正生效时才屏蔽, 否则放行)
+        // Suppress real sensor callbacks only while synthetic stepping is actively emitting.
         try {
             XposedHelpers.findAndHookMethod(CLS_B, cl, "onSensorChanged",
                     "android.hardware.SensorEvent", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
-                    if (realPassthrough) return;              // 显式放行
-                    if (!synthOn) return;                     // 合成关闭 -> 真实工作
-                    if (!running) return;                     // 引擎没跑 -> 真实工作
-                    if (countSink == null && detectSink == null) return; // 无订阅 -> 真实工作
-                    param.setResult(null);                    // 合成生效 -> 屏蔽防双计
+                    if (realPassthrough) return;              // Explicit hardware passthrough
+                    if (!synthOn) return;                     // Synthesis disabled -> allow real sensor
+                    if (!running) return;                     // Engine idle -> allow real sensor
+                    if (countSink == null && detectSink == null) return; // No subscribers -> allow real sensor
+                    param.setResult(null);                    // Synthesis active -> suppress to avoid double-counting
                 }
             });
             JrLog.w("hook L0.b onSensorChanged (conditional suppress) ok");
@@ -161,8 +163,8 @@ public final class StepHook {
             }
             if (!synthOn) continue;
 
-            double wob = Math.sin(now / 1e9 / 9.7) * 0.03;          // ±3% 慢漂
-            double jit = (RNG.nextDouble() - 0.5) * 0.02;           // ±1% 抖动
+            double wob = Math.sin(now / 1e9 / 9.7) * 0.03;          // +/-3% slow drift
+            double jit = (RNG.nextDouble() - 0.5) * 0.02;           // +/-1% per-tick jitter
             double eff = cadence * (1.0 + wob + jit);
 
             acc += eff / 60.0 * dt;

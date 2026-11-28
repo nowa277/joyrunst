@@ -728,6 +728,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "joyrunst-frontend"
+version = "0.1.0"
+dependencies = [
+ "console_error_panic_hook",
+ "gloo-net 0.8.0",
+ "js-sys",
+ "leptos",
+ "leptos_meta",
+ "leptos_router",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-sys",
+]
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1268,24 +1286,6 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "runst-frontend"
-version = "0.1.0"
-dependencies = [
- "console_error_panic_hook",
- "gloo-net 0.8.0",
- "js-sys",
- "leptos",
- "leptos_meta",
- "leptos_router",
- "serde",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "wasm-bindgen-test",
- "web-sys",
 ]
 
 [[package]]

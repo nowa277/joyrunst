@@ -1,8 +1,8 @@
-//! GPX 解析 — 对照 `reference/mockrunning/src/ios_location_controller/web.py:18-29`。
+//! GPX parser matching `reference/mockrunning/src/ios_location_controller/web.py:18-29`.
 
 use crate::{Point, route_points};
 
-/// GPX 解析错误 — 文本与 RS 对齐。
+/// GPX parsing errors; Display strings match the reference implementation verbatim.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GpxError {
     #[error("GPX exceeds 2 MB")]
@@ -17,20 +17,21 @@ pub enum GpxError {
     Route(#[from] crate::RouteError),
 }
 
-/// GPX 长度上限 — web.py:19 `len(text) > 2_000_000` (Unicode 字符数, 非 UTF-8 字节数)。
+/// Maximum GPX input length in Unicode scalar values (mirrors `web.py:19` `len(text) > 2_000_000`, not UTF-8 bytes).
 const MAX_GPX_CHARS: usize = 2_000_000;
 
-/// 解析 GPX 文本。
+/// Parses a GPX document into validated route points.
 ///
-/// 规则 (web.py:18-29): 长度 ≤ 2,000,000 字符; 大小写不敏感拒绝 `<!DOCTYPE` / `<!ENTITY`
-/// (子串判断, 不做完整 XML 前置检查); `<trkpt>` 优先, 无则 `<rtept>`;
-/// 命名空间无关 (`tag.split('}').last()`); 只取 lat/lon 属性, 忽略 `<time>`;
-/// 提取结果经 [`route_points`] 校验。
+/// Matches `web.py:18-29`: rejects inputs exceeding 2,000,000 Unicode scalar values;
+/// rejects `<!DOCTYPE` / `<!ENTITY` via case-insensitive substring match (without full
+/// XML prolog validation); prefers `<trkpt>` and falls back to `<rtept>`; ignores XML
+/// namespaces (`tag.split('}')[-1]`); reads only `lat`/`lon` attributes (ignoring `<time>`);
+/// and validates the extracted track through [`route_points`].
 ///
 /// # Errors
-/// 见 [`GpxError`]。
+/// Returns [`GpxError`] on size, entity, XML, or route validation failure.
 pub fn parse_gpx(text: &str) -> Result<Vec<Point>, GpxError> {
-    // Python len(text) 按 Unicode 码点计数, 与 UTF-8 字节数不同。
+    // Python len(text) counts Unicode code points, not UTF-8 bytes.
     if text.chars().count() > MAX_GPX_CHARS {
         return Err(GpxError::TooLarge);
     }
@@ -46,7 +47,7 @@ pub fn parse_gpx(text: &str) -> Result<Vec<Point>, GpxError> {
         if !node.is_element() {
             continue;
         }
-        // 命名空间无关: tag_name().name() 即 `tag.split('}')[-1]`。
+        // Namespace-agnostic local name, equivalent to Python `tag.split('}')[-1]`.
         let tag = node.tag_name().name();
         let target = match tag {
             "trkpt" => &mut track,
@@ -55,27 +56,27 @@ pub fn parse_gpx(text: &str) -> Result<Vec<Point>, GpxError> {
         };
         target.push(point_of(node, tag)?);
     }
-    // trkpt 优先, 无则 rtept 兜底; 两者皆空交给 route_points 报错 (web.py:24-28)。
+    // Prefer <trkpt>, fall back to <rtept>; empty tracks are rejected by route_points (web.py:24-28).
     let points = if track.is_empty() { route } else { track };
     let points = route_points(&points)?;
     Ok(points)
 }
 
-/// 提取一个 trkpt/rtept 的 lat/lon 属性并按 Python `float()` 语义转换。
+/// Extracts `lat`/`lon` attributes from a `trkpt`/`rtept` element with Python `float()` semantics.
 fn point_of(node: roxmltree::Node<'_, '_>, tag: &str) -> Result<Point, GpxError> {
     let latitude = coordinate(node, tag, "lat")?;
     let longitude = coordinate(node, tag, "lon")?;
     Ok(Point::new(latitude, longitude))
 }
 
-/// 读取单个坐标属性; 缺失属性按 Python `KeyError` 语义报 `Xml` 错。
+/// Parses a single coordinate attribute; missing attributes map to `GpxError::Xml` (matching Python `KeyError`).
 fn coordinate(node: roxmltree::Node<'_, '_>, tag: &str, attribute: &str) -> Result<f64, GpxError> {
     let Some(raw) = node.attribute(attribute) else {
         return Err(GpxError::Xml(format!(
             "{tag} is missing a {attribute} attribute"
         )));
     };
-    // Python float() 剥离首尾空白; 错误文本镜像 `float(str)` 的 ValueError (单引号 repr)。
+    // Python float() strips leading/trailing whitespace; error text mirrors ValueError repr.
     raw.trim()
         .parse::<f64>()
         .map_err(|_| GpxError::Xml(format!("could not convert string to float: '{raw}'")))

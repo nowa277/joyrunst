@@ -1,6 +1,6 @@
 [package]
 name = "jr-server"
-description = "HTTP API — RS /api/* 兼容面 (axum) + CORS"
+description = "HTTP API — RouteStudio /api/* compatibility surface (axum) + CORS"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,13 +21,13 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-# face 端点 data_b64 解码 (webui main.py:117)
+# Base64 decoding for face upload data_b64 payload
 base64 = "0.23"
-# 地点搜索 Nominatim 代理 (RS web.py:94-105)
+# Nominatim geocoding proxy for /api/search
 reqwest = { workspace = true }
 
 [dev-dependencies]
-# Adb::from_path(/nonexistent) + MockSpawner (无设备全链路)
+# Adb::from_path(/nonexistent) + MockSpawner for deviceless full-stack tests
 jr-adb = { workspace = true }
 jr-engine = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

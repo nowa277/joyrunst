@@ -3,35 +3,36 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>runst</title>
-    <!-- 主题初始化: 在首帧前恢复 localStorage, 避免明暗闪烁。 -->
+    <title>joyrunst</title>
+    <!-- Restore persisted theme before first paint to prevent light/dark flash. -->
     <script>
       try {
-        const saved = localStorage.getItem("runst-theme");
+        const saved =
+          localStorage.getItem("joyrunst-theme") ||
+          localStorage.getItem("runst-theme");
         document.documentElement.dataset.theme = saved === "light" ? "light" : "dark";
       } catch (_) {}
     </script>
-    <!-- Trunk rust 资产: 编译本目录 Cargo 项目为 wasm 并注入引导脚本。
-         data-leptos 为 M1 任务约定保留的标记 (trunk 0.22.2 的 rust 资产
-         只识别 data-bin/data-wasm-opt 等已知属性, 未知 data-* 会被忽略)。 -->
+    <!-- Trunk Rust asset: compiles this crate to wasm32 and injects the bootstrap script.
+         data-leptos is kept as a marker attribute (unknown data-* attrs are ignored by trunk). -->
     <link data-trunk rel="rust" data-leptos />
-    <!-- Leaflet 只读资产: 迁入自 RS 前端。data-target-path 保持 dist/leaflet/*
-         与下方绝对 URL 及 leaflet.css 内 images/ 相对引用一致。 -->
+    <!-- Vendored Leaflet assets; data-target-path keeps dist/leaflet/* aligned with
+         the absolute stylesheet URLs below and relative images/ refs inside leaflet.css. -->
     <link data-trunk rel="copy-file" href="leaflet/leaflet.js" data-target-path="leaflet" />
     <link data-trunk rel="copy-file" href="leaflet/leaflet.css" data-target-path="leaflet" />
     <link data-trunk rel="copy-dir" href="leaflet/images" data-target-path="leaflet/images" />
-    <!-- 独立 vanilla JS 地图桥, 暴露 window.RunstMap。 -->
+    <!-- Vanilla JS Leaflet bridge exposing window.JoyrunstMap (and window.RunstMap alias). -->
     <link data-trunk rel="copy-file" href="map.js" />
-    <!-- 应用图标 (窗口 favicon 共用) -->
+    <!-- App icon (shared with window favicon). -->
     <link data-trunk rel="copy-file" href="icon-128.png" />
     <link rel="icon" type="image/png" href="/icon-128.png" />
-    <!-- 品牌艺术字 (明/暗两套, 顶栏按 data-theme 切换) -->
+    <!-- Brand wordmarks (dark/light variants toggled via data-theme in styles.css). -->
     <link data-trunk rel="copy-file" href="brand-dark.png" />
     <link data-trunk rel="copy-file" href="brand-light.png" />
-    <!-- UI 字体: Archivo variable (OFL) — Anthropic-Sans 风格的开源近似。 -->
+    <!-- UI typeface: Archivo variable (OFL). -->
     <link data-trunk rel="copy-file" href="assets/Archivo.woff2" />
     <link rel="stylesheet" href="/leaflet/leaflet.css" />
-    <!-- M4 Linear 深色主题 (docs/design/DESIGN.md)。 -->
+    <!-- Ember warm dark/light theme tokens and layout rules (docs/design/DESIGN.md). -->
     <link data-trunk rel="copy-file" href="styles.css" />
     <link rel="stylesheet" href="/styles.css" />
     <script src="/leaflet/leaflet.js"></script>

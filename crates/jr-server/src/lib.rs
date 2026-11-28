@@ -1,15 +1,16 @@
-//! jr-server — RS `/api/*` 兼容面 (axum HTTP) + M2 多设备 fleet API +
-//! M3 一键流水线/设备运维/启动恢复。
+//! `jr-server` — joyrunst HTTP server providing the RouteStudio `/api/*` compatibility
+//! surface (axum), multi-device fleet API, one-click pipelines, device onboarding, and
+//! startup session recovery.
 //!
-//! 行为基准: `reference/mockrunning/src/ios_location_controller/web.py` +
-//! `playback.py` (`controller.call`) 与 `reference/webui/main.py` (多设备编排)。
-//! 契约: `docs/background/protocol.md` §1 (端点与错误文本) 与 §5 (安全语义)。
-//! 所有动作经 [`jr_engine::Handle`] 串行进入状态机; 成功返回最新 status 快照,
-//! 失败返回 400 `{"error": "<RS 原文>"}`。
+//! Behavioral baseline: `reference/mockrunning/src/ios_location_controller/web.py` +
+//! `playback.py` (`controller.call`) and `reference/webui/main.py`.
+//! Wire contracts: `docs/background/protocol.md` §1 (endpoints/errors) and §5 (guards).
+//! All state transitions serialize through [`jr_engine::Handle`]; success returns the
+//! latest status snapshot, failure returns 400 `{"error": "<message>"}`.
 //!
-//! M2 起单设备 RS 端点绑定 [`jr_engine::Fleet`] 的 `active_key()`: 无活动会话时
-//! 返回 400 `{"error":"no active device"}`; `/api/health` 与无状态的
-//! `/api/import` 不受影响。
+//! Single-device RS endpoints bind to [`jr_engine::Fleet::active_key`]: when no session
+//! is active they return 400 `{"error":"no active device"}`. Stateless `/api/health`
+//! and `/api/import` remain available without an active session.
 
 mod dto;
 mod fleet;
@@ -44,40 +45,41 @@ use serde_json::{Map, Value, json};
 use crate::dto::{ImportDto, StatusDto};
 use crate::guard::{ApiError, json_ok, parse_object};
 
-/// 缺省路线名 (RS web.py:92)。
+/// Default route name when omitted (`web.py:92`).
 pub(crate) const DEFAULT_NAME: &str = "Route";
-/// 名称截断字符数 (RS playback.py:50, 121)。
+/// Maximum route name length in characters (`playback.py:50, 121`).
 pub(crate) const NAME_MAX_CHARS: usize = 120;
 
-/// 共享状态 — M2 多设备会话 + 设备登记表 + 人脸守卫 + 人脸落盘目录。
+/// Shared server state holding the multi-device fleet, ADB handle, device registry,
+/// active face-guard tasks, and per-device pipeline exclusion set.
 ///
-/// `adb` 供 `/api/fleet/prepare|onboard|face|step-cadence` 的直连 adb 步骤使用
-/// (状态机自身经 `fleet` 串行)。构造时由 [`AppState::new`] 建立登记表句柄。
+/// Direct ADB steps (`prepare`, `onboard`, `face`, `step-cadence`) use `adb` directly,
+/// while state-machine operations serialize through `fleet`.
 pub struct AppState {
     fleet: Arc<Fleet>,
     adb: Arc<Adb>,
     registry: jr_registry::Registry,
     guards: Arc<Mutex<HashMap<String, GuardHandle>>>,
     face_dir: PathBuf,
-    /// 地点搜索上游根地址 — 缺省 Nominatim 公网, 测试可覆盖 (本地 mock)。
+    /// Geocoding upstream base URL (defaults to public Nominatim; overridable in tests).
     search_base: String,
-    /// 每设备流水线互斥槽 (runner.py `_lock_for`: 同一设备同时只跑一个流水线)。
+    /// Per-device pipeline exclusion set (at most one active pipeline per device key).
     pipeline_busy: Arc<Mutex<HashSet<String>>>,
 }
 
-/// 启动恢复时的守卫轮询间隔 — runner.py:189 / face_watch.py `--interval 1.5`。
+/// Guard polling interval used when restoring guards on startup (`--interval 1.5`).
 const RECOVERY_GUARD_INTERVAL: Duration = Duration::from_millis(1_500);
 
 impl AppState {
-    /// 建共享状态。`registry_path` 是 `devices.json` 路径 (保存时自动备份);
-    /// `face_dir` 是人脸源图落盘目录 (不存在时由 face 端点创建)。
+    /// Builds shared server state. `registry_path` points to `devices.json` (auto-backed up
+    /// on save); `face_dir` stores uploaded face source images (created on demand).
     ///
-    /// 末尾启动 best-effort 会话恢复任务: 取走 `Fleet` 启动时读入的
-    /// `<state_dir>/fleet.json` 候选, 逐个 `connect`; 成功且上次守卫在跑时
-    /// 重新拉起 1.5s 守卫。失败只记 warn, 不阻塞启动。
+    /// Spawns a best-effort startup recovery task that drains `<state_dir>/fleet.json`
+    /// candidates loaded by `Fleet`, reconnects each session, and restarts 1.5 s face
+    /// guards where previously active. Recovery failures are logged and never block startup.
     ///
     /// # Panics
-    /// 必须在 tokio 运行时上下文中调用 (恢复任务经 `tokio::spawn` 启动)。
+    /// Must be called inside a tokio runtime (`spawn_recovery` calls `tokio::spawn`).
     #[must_use]
     pub fn new(
         fleet: Arc<Fleet>,
@@ -98,12 +100,12 @@ impl AppState {
         }
     }
 
-    /// 尝试占用该设备的流水线槽位 — 已占用返回 `None` (runner.py `_lock_for`)。
+    /// Attempts to claim the exclusive pipeline slot for `key`; returns `None` if busy.
     pub(crate) fn try_pipeline_slot(&self, key: &str) -> Option<pipeline::PipelineSlot> {
         pipeline::PipelineSlot::acquire(&self.pipeline_busy, key)
     }
 
-    /// 覆盖地点搜索上游 (测试用; 例如本地 `http://127.0.0.1:PORT`)。
+    /// Overrides the geocoding upstream base URL (e.g. local mock server in tests).
     #[must_use]
     pub fn with_search_base(mut self, base: impl Into<String>) -> Self {
         self.search_base = base.into();
@@ -111,7 +113,7 @@ impl AppState {
     }
 }
 
-/// 启动恢复任务 — 会话台账逐条重连, 守卫状态随候选恢复。
+/// Best-effort startup recovery: reconnects saved ledger sessions and restores guards.
 fn spawn_recovery(
     fleet: Arc<Fleet>,
     adb: Arc<Adb>,
@@ -129,9 +131,9 @@ fn spawn_recovery(
             );
             match fleet.connect(target, AndroidOptions::default()).await {
                 Ok((connected_key, handle)) => {
-                    // 恢复播放意图: 上次快照 playing → 续跑; 否则 connect 在
-                    // settings 通道已 arm (jrgps_feed=1), 立即 clear 残留注入,
-                    // 避免"会话 ready 但手机冻结在旧坐标"。
+                    // Reconcile playback intent: resume if previously playing; otherwise
+                    // clear the armed settings feed (`jrgps_feed=1`) left by connect so
+                    // an idle/ready device does not stay pinned to stale coordinates.
                     if candidate.playing {
                         match handle.call(|reply| Command::Start { reply }).await {
                             Ok(()) => tracing::info!(key = %connected_key, "恢复播放"),
@@ -173,15 +175,15 @@ fn spawn_recovery(
     });
 }
 
-/// RS 兼容路由 + M2 fleet/registry + M3 流水线路由 —
-/// Host/Origin/Content-Type 防护 + Tauri GUI CORS。
+/// Builds the full axum router (RS single-device, fleet, registry, and pipeline routes)
+/// with Host/Origin/Content-Type guards, body limits, and Tauri GUI CORS.
 pub fn router(state: AppState) -> Router {
     let cors = tower_http::cors::CorsLayer::new()
         .allow_origin(guard::GUI_ORIGINS.map(HeaderValue::from_static))
         .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
         .allow_headers([header::CONTENT_TYPE]);
     Router::new()
-        // M1 RS 兼容面
+        // Single-device RS compatibility surface
         .route("/api/status", get(get_status))
         .route("/api/health", get(get_health))
         .route("/api/import", post(post_import))
@@ -195,7 +197,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/stop", post(post_stop))
         .route("/api/disconnect", post(post_disconnect))
         .route("/api/position", post(post_position))
-        // M2 多设备
+        // Multi-device fleet & pipeline surface
         .route("/api/fleet", get(fleet::get_fleet))
         .route("/api/fleet/connect", post(fleet::post_fleet_connect))
         .route("/api/fleet/prepare", post(fleet::post_prepare))
@@ -233,7 +235,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/fleet/{key}/route", post(fleet::post_fleet_route))
         .route(
             "/api/fleet/{key}/face",
-            // 人脸上传: base64 膨胀后 body 可达 ~27MB (WebUI 原限 30MB)
+            // Face upload: base64 expansion can reach ~27 MB (ceiling 30 MB).
             post(fleet::post_fleet_face).layer(DefaultBodyLimit::max(guard::MAX_FACE_BODY_BYTES)),
         )
         .route(
@@ -258,16 +260,16 @@ pub fn router(state: AppState) -> Router {
         .with_state(Arc::new(state))
 }
 
-/// 绑定 `127.0.0.1:{port}` 并常驻服务。
+/// Binds `127.0.0.1:{port}` and serves requests until shutdown.
 ///
 /// # Errors
-/// 端口绑定失败时返回 [`std::io::Error`]。
+/// Returns [`std::io::Error`] if binding or serving fails.
 pub async fn serve(state: AppState, port: u16) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     axum::serve(listener, router(state)).await
 }
 
-/// 取活动会话句柄; 无活动会话 → 400 `{"error":"no active device"}`。
+/// Resolves the active session handle, or 400 `{"error":"no active device"}` if none.
 pub(crate) fn active_handle(state: &AppState) -> Result<Handle, ApiError> {
     state
         .fleet
@@ -276,7 +278,7 @@ pub(crate) fn active_handle(state: &AppState) -> Result<Handle, ApiError> {
         .ok_or_else(no_active_device)
 }
 
-/// RS 兼容端点在无活动会话时的统一错误。
+/// Standard 400 error for single-device RS endpoints when no session is active.
 pub(crate) fn no_active_device() -> ApiError {
     ApiError::bad_request("no active device")
 }
@@ -292,7 +294,7 @@ async fn get_health() -> Response {
     json_ok(&json!({ "app": "ios-location-controller", "version": "2.0" }))
 }
 
-/// 动作成功 → 最新 status 快照; 失败 → 400 RS 原文 (web.py:110-111)。
+/// Maps engine command outcome to 200 status snapshot or 400 error (`web.py:110-111`).
 pub(crate) fn finish(handle: &Handle, result: Result<(), EngineError>) -> Response {
     match result {
         Ok(()) => status_response(handle),
@@ -300,7 +302,7 @@ pub(crate) fn finish(handle: &Handle, result: Result<(), EngineError>) -> Respon
     }
 }
 
-/// 单设备 RS status 响应 (M1 DTO 形态保持不变)。
+/// Serializes a single-device RS status response.
 pub(crate) fn status_response(handle: &Handle) -> Response {
     json_ok(&StatusDto::new(handle.status()))
 }
@@ -310,7 +312,7 @@ async fn post_import(body: Bytes) -> Response {
         Ok(data) => data,
         Err(error) => return error.into_response(),
     };
-    // RS: gpx 非 str (含缺键) → 同一文案 (web.py:20 的 isinstance 检查)
+    // RS contract: non-string or missing `gpx` maps to the same error (`web.py:20`).
     let Some(text) = data.get("gpx").and_then(Value::as_str) else {
         return ApiError::bad_request("GPX exceeds 2 MB").into_response();
     };
@@ -328,7 +330,7 @@ async fn post_import(body: Bytes) -> Response {
     json_ok(&ImportDto::new(points, name))
 }
 
-/// 地点搜索 — RS web.py:94-105 的 Nominatim 代理 (前端只平移地图/切定位)。
+/// Place search — proxies Nominatim (`web.py:94-105`) for map panning / positioning.
 async fn post_search(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
     let data = match parse_object(&body) {
         Ok(data) => data,
@@ -370,8 +372,8 @@ async fn post_route(State(state): State<Arc<AppState>>, body: Bytes) -> Response
     )
 }
 
-/// RS: 所有 POST 都先过 JSON 对象解析 (web.py:89-91), 即使动作不读内容。
-/// `Some(response)` = 解析失败, 直接以该响应结束。
+/// Every POST validates a JSON object body (`web.py:89-91`), even when the action reads no fields.
+/// Returns `Some(response)` on parse failure so the caller can return early.
 pub(crate) fn object_parse_error(body: &Bytes) -> Option<Response> {
     parse_object(body).err().map(IntoResponse::into_response)
 }
@@ -395,7 +397,7 @@ async fn post_settings(State(state): State<Arc<AppState>>, body: Bytes) -> Respo
         Ok(data) => data,
         Err(error) => return error.into_response(),
     };
-    // RS: 整包替换语义 — 全量请求对象交给 Settings::parse (motion.py:33-49)
+    // RS full-replacement semantics: pass the entire JSON object to Settings::parse.
     let settings = match Settings::parse(&Value::Object(data)) {
         Ok(settings) => settings,
         Err(error) => return ApiError::bad_request(error.to_string()).into_response(),
@@ -426,8 +428,8 @@ async fn post_connect(State(state): State<Arc<AppState>>, body: Bytes) -> Respon
             Err(error) => return ApiError::bad_request(error.to_string()).into_response(),
         };
     let target = connect_target(&data);
-    // M1 语义保持: 已有活动会话时把 Connect 交给该会话 (幂等/播放锁由状态机裁决);
-    // 无会话时由 fleet 建新会话并成为 active。
+    // Preserve single-device semantics: forward Connect to the active session so the
+    // state machine enforces idempotency/playback locks; otherwise create a new session.
     if let Some(handle) = state
         .fleet
         .active_key()
@@ -462,7 +464,7 @@ async fn post_stop(State(state): State<Arc<AppState>>, body: Bytes) -> Response 
     session_action(&state, &body, Action::Stop).await
 }
 
-/// M1 无路径参数动作: 解析 body 后绑定活动会话。
+/// Dispatches a single-device state-machine action against the active session.
 async fn session_action(state: &AppState, body: &Bytes, action: Action) -> Response {
     if let Some(response) = object_parse_error(body) {
         return response;
@@ -474,7 +476,7 @@ async fn session_action(state: &AppState, body: &Bytes, action: Action) -> Respo
     finish(&handle, action.dispatch(&handle).await)
 }
 
-/// M1/M2 共用的状态机动作。
+/// State-machine actions shared between single-device and per-key fleet endpoints.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Action {
     Start,
@@ -483,7 +485,7 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    /// 把动作提交给指定会话并等待结果。
+    /// Submits the action to the target session handle and awaits completion.
     pub(crate) async fn dispatch(self, handle: &Handle) -> Result<(), EngineError> {
         match self {
             Self::Start => handle.call(|reply| Command::Start { reply }).await,
@@ -503,7 +505,7 @@ async fn post_disconnect(State(state): State<Arc<AppState>>, body: Bytes) -> Res
     let Some(handle) = state.fleet.get(&key) else {
         return no_active_device().into_response();
     };
-    // 断开设备时停掉该会话的守卫, 避免继续对已释放的通道做 uiautomator 轮询。
+    // Stop any active face guard before disconnecting so uiautomator stops polling a released channel.
     if let Some(guard) = state
         .guards
         .lock()
@@ -514,7 +516,7 @@ async fn post_disconnect(State(state): State<Arc<AppState>>, body: Bytes) -> Res
     }
     state.fleet.set_guard(&key, false);
     match state.fleet.disconnect(&key).await {
-        // 句柄仍可读: 状态机已回到 idle (RS /api/disconnect 语义)
+        // Handle remains readable after disconnect; state machine is now idle (RS contract).
         Ok(()) => status_response(&handle),
         Err(error) => ApiError::bad_request(error.to_string()).into_response(),
     }
@@ -541,19 +543,19 @@ async fn post_position(State(state): State<Arc<AppState>>, body: Bytes) -> Respo
     )
 }
 
-/// `{lat,lng}` → [`Point`]; 缺字段/非数值 → RS 坐标错误文本。
+/// Extracts `{lat, lng}` into [`Point`]; missing or non-numeric fields yield 400.
 pub(crate) fn position_point(data: &Map<String, Value>) -> Result<Point, ApiError> {
     match (
         data.get("lat").and_then(Value::as_f64),
         data.get("lng").and_then(Value::as_f64),
     ) {
         (Some(lat), Some(lng)) => Ok(Point::new(lat, lng)),
-        // RS float(None) 是 TypeError; 缺字段统一收敛为坐标错误文本
+        // Normalize missing/non-numeric fields to the RS invalid-coordinates error.
         _ => Err(ApiError::bad_request("Invalid coordinates")),
     }
 }
 
-/// 缺省名回落 "Route"; 截断/空名语义由引擎 `truncate_name` 负责。
+/// Defaults missing route names to `"Route"`; truncation/emptiness is handled by the engine.
 pub(crate) fn optional_name(data: &Map<String, Value>) -> String {
     data.get("name")
         .and_then(Value::as_str)
@@ -561,8 +563,8 @@ pub(crate) fn optional_name(data: &Map<String, Value>) -> String {
         .to_owned()
 }
 
-/// connect 目标: udid 优先, 其次 address; 都缺 → `Udid("")` 自动选择
-/// 唯一已授权设备 (channel::connect 语义, android.py:143-147)。
+/// Resolves connect target: `udid` takes priority over `address`; omitting both yields
+/// `Target::Udid("")`, which auto-selects the sole authorized device (`android.py:143-147`).
 pub(crate) fn connect_target(data: &Map<String, Value>) -> Target {
     let udid = data
         .get("udid")
@@ -579,8 +581,8 @@ pub(crate) fn connect_target(data: &Map<String, Value>) -> Target {
     }
 }
 
-/// 路线点提取 — 先按 RS motion.py:9 查条数, 再逐点取数值;
-/// 范围/长度校验由引擎 `route_points` 用 RS 原文报错。
+/// Extracts route points after checking node count (`motion.py:9`);
+/// range and non-zero length checks are enforced by the engine.
 pub(crate) fn parse_route_points(value: Option<&Value>) -> Result<Vec<Point>, String> {
     let nodes = match value {
         Some(Value::Array(nodes)) => nodes,
@@ -596,7 +598,7 @@ pub(crate) fn parse_route_points(value: Option<&Value>) -> Result<Vec<Point>, St
             let lng = node.get("lng").and_then(Value::as_f64);
             match (lat, lng) {
                 (Some(lat), Some(lng)) => Ok(Point::new(lat, lng)),
-                // RS 此处是 KeyError/TypeError; 统一收敛为范围错误文本
+                // Normalize missing/non-numeric coordinates to the RS coordinate-range error.
                 _ => Err(RouteError::CoordinateRange.to_string()),
             }
         })

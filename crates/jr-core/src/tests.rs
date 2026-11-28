@@ -1,10 +1,10 @@
-//! jr-core 测试: golden fixtures (Python 生成, 见 `tests/golden.rs`) +
-//! 移植 reference/mockrunning/tests 用例 (标注出处)。
+//! Unit tests for jr-core: Python-derived reference vectors (see also `tests/golden.rs`)
+//! and ported `reference/mockrunning/tests` cases.
 
 use super::*;
 
-/// Python `random.Random(seed).random()` / `getrandbits(32)` 参考值
-/// (`python3 -I` 采集, golden fixtures 同源)。
+/// Reference outputs for Python `random.Random(seed).random()` and `getrandbits(32)`
+/// (captured via `python3 -I`, matching golden fixtures).
 mod pyrandom {
     use crate::pyrandom::PyRandom;
 
@@ -21,13 +21,13 @@ mod pyrandom {
         for expected in randoms {
             assert_eq!(rng.random(), expected, "seed 42 random()");
         }
-        // getrandbits(32) 必须取自新实例: random() 每次消耗 2 个原始输出。
+        // getrandbits(32) requires a fresh instance because each random() consumes two raw u32 draws.
         let mut raw = PyRandom::new(42);
         let expected: [u32; 5] = [2746317213, 478163327, 107420369, 3184935163, 1181241943];
         for value in expected {
             assert_eq!(raw.genrand_u32(), value, "seed 42 genrand_u32");
         }
-        // 已消耗 5 次 random() 后继续取原始输出, 与 Python 逐位一致。
+        // Verify raw generator state stays bit-exact after 5 random() calls.
         assert_eq!(
             rng.genrand_u32(),
             2906402157,
@@ -81,7 +81,7 @@ mod pyrandom {
     }
 }
 
-/// 数学函数边界 (期望值取自 `python3 -I` 采集的 reference/gpx.py 输出)。
+/// Math boundary cases (expected values captured from `reference/gpx.py` via `python3 -I`).
 mod math {
     use super::*;
 
@@ -103,7 +103,7 @@ mod math {
 
     #[test]
     fn distance_known_values_match_python() {
-        // 1 经度 @ 赤道 ≈ 111194.92664455874 m (Python distance_meters)。
+        // 1 deg longitude at the equator ~= 111194.92664455874 m (Python distance_meters).
         assert_eq!(
             distance_meters(Point::new(0.0, 0.0), Point::new(0.0, 1.0)),
             111_194.926_644_558_74
@@ -116,7 +116,7 @@ mod math {
 
     #[test]
     fn distance_clamps_haversine_at_antipode() {
-        // sin²(π/2) = 1 → asin(min(1, 1)) = π/2 → 2·R·π/2 (gpx.py:26 的 min 钳制)。
+        // sin^2(pi/2) = 1 -> asin(min(1, 1)) = pi/2 -> pi * R (exercises gpx.py:26 clamp).
         assert_eq!(
             distance_meters(Point::new(0.0, 0.0), Point::new(0.0, 180.0)),
             20_015_086.796_020_57
@@ -129,17 +129,17 @@ mod math {
         assert_eq!(interpolate(a, b, -0.5), a, "fraction < 0 钳到 0");
         assert_eq!(interpolate(a, b, 2.0), b, "fraction > 1 钳到 1");
         assert_eq!(interpolate(a, b, 0.25), Point::new(0.25, 0.25));
-        // Python min(1.0, NaN) = 1.0 → NaN fraction 得到 b (保持 reference 行为)。
+        // Python min(1.0, NaN) == 1.0 -> NaN fraction resolves to b (reference parity).
         assert_eq!(interpolate(a, b, f64::NAN), b);
     }
 
     #[test]
     fn offset_point_known_values_match_python() {
-        let north_degree = 111_194.926_644_558_74; // 1° 纬度弧长。
+        let north_degree = 111_194.926_644_558_74; // 1 deg latitude arc length.
         let moved = offset_point(Point::new(0.0, 0.0), north_degree, 50.0);
         assert_eq!(moved.latitude, 1.0);
         assert_eq!(moved.longitude, 0.000_449_660_802_959_365_3);
-        // cos(89.9°) < 0.01 → lon_scale 落到下限 0.01 (gpx.py:40)。
+        // cos(89.9 deg) < 0.01 -> lon_scale clamps to floor 0.01 (gpx.py:40).
         let polar = offset_point(Point::new(89.9, 0.0), 1000.0, 1000.0);
         assert_eq!(polar.latitude, 89.908_993_216_059_19);
         assert_eq!(polar.longitude, 0.899_321_605_918_730_6);
@@ -175,7 +175,7 @@ mod math {
     }
 }
 
-/// route_points 各错误分支 (motion.py:8-19)。
+/// `route_points` validation error branches (`motion.py:8-19`).
 mod routes {
     use super::*;
 
@@ -222,21 +222,21 @@ mod routes {
                 "point {bad:?}"
             );
         }
-        // 边界值 (含 ±85 / ±180) 合法。
+        // Boundary coordinates (+/-85 lat, +/-180 lon) are inclusive.
         let edges = [Point::new(-85.0, -180.0), Point::new(85.0, 180.0)];
         assert!(route_points(&edges).is_ok());
     }
 
     #[test]
     fn total_length_threshold_is_inclusive() {
-        // 0.1 m 恰好达标: 沿赤道 0.1/111194.9 度经度。
+        // Exactly 0.1 m along the equator: 0.1 / 111194.92664455874 deg longitude.
         let span = 0.1 / 111_194.926_644_558_74;
         let route = [Point::new(0.0, 0.0), Point::new(0.0, span)];
         assert!(route_points(&route).is_ok(), "总长 ≥ 0.1 m 应通过");
     }
 }
 
-/// Settings 校验与 JSON 解析 (motion.py:22-49)。
+/// `Settings` validation and JSON parsing (`motion.py:22-49`).
 mod settings {
     use super::*;
 
@@ -278,7 +278,7 @@ mod settings {
 
     #[test]
     fn validate_rejects_out_of_range_and_non_finite() {
-        // (字段, 值, 期望消息) — 文本与 motion.py:42 的 f"{key} must be within {low}..{high}" 一致。
+        // (field, value, expected) — messages match motion.py:42 f"{key} must be within {low}..{high}".
         let cases: [(&str, f64, &str); 9] = [
             ("speed_kmh", 0.09, "speed_kmh must be within 0.1..300"),
             ("speed_kmh", 300.1, "speed_kmh must be within 0.1..300"),
@@ -381,7 +381,7 @@ mod settings {
             Settings::parse(&seed_string),
             Err(SettingsError::SeedNotInt)
         );
-        // Python float("fast") 的 ValueError 文本被镜像 (motion.py:40 float())。
+        // Mirrors Python float("fast") ValueError text (motion.py:40).
         let bad_string = serde_json::json!({"interval": "fast"});
         assert_eq!(
             Settings::parse(&bad_string),
@@ -389,7 +389,7 @@ mod settings {
                 "could not convert string to float: 'fast'".into()
             ))
         );
-        // 非字符串非数值类型 → 镜像 Python TypeError 文本 (bool 分支为有意差异, 见 PORTING.md)。
+        // Non-string/non-number values mirror Python TypeError (bool rejection is intentional; see PORTING.md).
         let bool_field = serde_json::json!({"interval": true});
         assert_eq!(
             Settings::parse(&bool_field),
@@ -397,14 +397,14 @@ mod settings {
                 "float() argument must be a string or a real number, not 'bool'".into()
             ))
         );
-        // 数值字符串按 Python float() 语义接受 (含首尾空白)。
+        // Numeric strings are accepted with surrounding whitespace trimmed (Python float() semantics).
         let numeric_string = serde_json::json!({"speed_kmh": " 5.5 "});
         assert_eq!(Settings::parse(&numeric_string).unwrap().speed_kmh, 5.5);
     }
 
     #[test]
     fn parse_check_order_matches_reference() {
-        // motion.py:37-48 先查数值字段再查 loop/seed: 两者皆错时报 speed_kmh 越界。
+        // motion.py:37-48 checks numeric fields before loop/seed; speed_kmh out-of-range wins.
         let both = serde_json::json!({"loop": "x", "speed_kmh": 999});
         assert_eq!(
             Settings::parse(&both),
@@ -426,13 +426,13 @@ mod settings {
     }
 }
 
-/// 移植自 reference/mockrunning/tests/test_motion.py 与 test_gpx.py 的关键断言。
-/// 每个测试头部标注原用例名; 断言语义 1:1 (dict → Point/serde_json)。
+/// Assertions ported 1:1 from `reference/mockrunning/tests/test_motion.py` and `test_gpx.py`.
+/// Each test doc comment cites its source case.
 mod ported {
     use super::*;
     use crate::gpx::{GpxError, parse_gpx};
 
-    /// ROUTE = [{"lat":31.2304,"lng":121.4737},{"lat":31.2308,"lng":121.4742}] (test_motion.py:7)
+    /// Mirrors `ROUTE` in `test_motion.py:7`.
     const ROUTE_A: [Point; 2] = [
         Point {
             latitude: 31.2304,
@@ -444,8 +444,7 @@ mod ported {
         },
     ];
 
-    /// 移植 test_motion.py:9-11 test_invalid_settings (NaN 用 validate 分支覆盖,
-    /// 其余六组输入与原参数化一致)。
+    /// Ported from `test_motion.py:9-11` `test_invalid_settings` (NaN covered via `validate`).
     #[test]
     fn test_invalid_settings() {
         let cases: [serde_json::Value; 6] = [
@@ -459,7 +458,7 @@ mod ported {
         for data in &cases {
             assert!(Settings::parse(data).is_err(), "input {data}");
         }
-        // {"interval": float('nan')} 分支: NaN 无法经 JSON 表达, 走 validate 直接验证。
+        // {"interval": float('nan')} cannot be expressed in JSON; exercise via validate().
         let nan = Settings {
             interval: f64::NAN,
             ..Settings::default()
@@ -467,7 +466,7 @@ mod ported {
         assert!(nan.validate().is_err());
     }
 
-    /// 移植 test_motion.py:13-15 test_invalid_routes。
+    /// Ported from `test_motion.py:13-15` `test_invalid_routes`.
     #[test]
     fn test_invalid_routes() {
         let cases: [&[Point]; 5] = [
@@ -482,7 +481,7 @@ mod ported {
         }
     }
 
-    /// 移植 test_motion.py:17-25 test_motion_repeatability_and_bounds。
+    /// Ported from `test_motion.py:17-25` `test_motion_repeatability_and_bounds`.
     #[test]
     fn test_motion_repeatability_and_bounds() {
         let settings = Settings::default();
@@ -503,7 +502,7 @@ mod ported {
         assert_eq!(a.elapsed(), 5.0);
     }
 
-    /// 移植 test_motion.py:27-35 test_end_and_loop。
+    /// Ported from `test_motion.py:27-35` `test_end_and_loop`.
     #[test]
     fn test_end_and_loop() {
         let points = route_points(&ROUTE_A).unwrap();
@@ -515,7 +514,7 @@ mod ported {
         let mut motion = Motion::new(&points, &settings);
         let result = motion.advance(1000.0, &settings);
         assert!(result.done && distance_meters(result.point, *points.last().unwrap()) < 0.001);
-        // loop=True 时 done 恒为假, 圈数累计 (Python: Settings(loop=True))。
+        // With loop=true, done stays false and laps increment (Python: Settings(loop=True)).
         let loop_settings = Settings {
             loop_: true,
             ..Settings::default()
@@ -525,7 +524,7 @@ mod ported {
         assert!(looping.laps() > 0);
     }
 
-    /// 移植 test_motion.py:37-58 test_long_straight_lateral_motion_is_bounded_and_not_periodic。
+    /// Ported from `test_motion.py:37-58` `test_long_straight_lateral_motion_is_bounded_and_not_periodic`.
     #[test]
     fn test_long_straight_lateral_motion_is_bounded_and_not_periodic() {
         let points = [Point::new(0.0, 0.0), Point::new(0.0, 0.02)];
@@ -582,7 +581,7 @@ mod ported {
         assert!(flat.iter().all(|o| *o == 0.0), "lateral=0 时偏移恒为 0");
     }
 
-    /// 移植 test_motion.py:61-68 test_lateral_motion_keeps_route_nodes。
+    /// Ported from `test_motion.py:61-68` `test_lateral_motion_keeps_route_nodes`.
     #[test]
     fn test_lateral_motion_keeps_route_nodes() {
         let points = [
@@ -597,7 +596,7 @@ mod ported {
             ..Settings::default()
         };
         let mut motion = Motion::new(&points, &settings);
-        // motion.lengths[i] 等价于 distance_meters(points[i], points[i+1])。
+        // motion.lengths[i] equals distance_meters(points[i], points[i + 1]).
         let first = distance_meters(points[0], points[1]);
         let result = motion.advance(first, &settings);
         assert!(
@@ -613,7 +612,7 @@ mod ported {
         );
     }
 
-    /// 重启恢复: 从已行驶距离继续, 而不是回到起点。
+    /// Verifies resume continues from saved progress rather than resetting to the route origin.
     #[test]
     fn test_motion_resume_from_saved_progress() {
         let points = route_points(&ROUTE_A).unwrap();
@@ -629,31 +628,31 @@ mod ported {
         let mut resumed = Motion::resume(&points, &settings, distance, elapsed, original.laps());
         assert!((resumed.distance() - distance).abs() < 1e-9);
         assert!((resumed.elapsed() - elapsed).abs() < 1e-9);
-        // dt=0 取回当前位置, start 用它作为第一个注入点。
+        // dt=0 queries the current position, used by playback start as the initial injection point.
         let point = resumed.advance(0.0, &settings).point;
         let expected = original.advance(0.0, &settings).point;
         assert!(distance_meters(point, expected) < 0.001);
         assert!(resumed.advance(0.0, &settings).point != points[0]);
     }
 
-    /// 移植 test_motion.py:71-74 test_gpx_validation。
+    /// Ported from `test_motion.py:71-74` `test_gpx_validation`.
     #[test]
     fn test_gpx_validation() {
         let rtept =
             "<gpx><rte><rtept lat=\"1\" lon=\"2\"/><rtept lat=\"1.1\" lon=\"2\"/></rte></gpx>";
         let points = parse_gpx(rtept).unwrap();
         assert_eq!(points.len(), 2);
-        // '<gpx/>': 无点 → route_points 报 NodeCount (web.py:28)。
+        // '<gpx/>': empty track -> route_points returns NodeCount (web.py:28).
         assert!(matches!(
             parse_gpx("<gpx/>"),
             Err(GpxError::Route(RouteError::NodeCount))
         ));
-        // '<!DOCTYPE x><gpx/>': 大小写不敏感的实体拒绝。
+        // '<!DOCTYPE x><gpx/>': case-insensitive entity/DOCTYPE rejection.
         assert!(matches!(
             parse_gpx("<!DOCTYPE x><gpx/>"),
             Err(GpxError::EntityRejected)
         ));
-        // '<gpx><trkpt lat="nan" lon="0"/></gpx>': 单点 → NodeCount (Python ValueError)。
+        // '<gpx><trkpt lat="nan" lon="0"/></gpx>': single point -> NodeCount (Python ValueError).
         assert!(matches!(
             parse_gpx("<gpx><trkpt lat=\"nan\" lon=\"0\"/></gpx>"),
             Err(GpxError::Route(_))

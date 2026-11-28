@@ -1,12 +1,12 @@
-//! RS 兼容 DTO — `docs/background/protocol.md` §1.1 的 JSON 形态
-//! (字段序与 playback.py:83-94 一致)。
+//! RouteStudio-compatible HTTP response DTOs matching `docs/background/protocol.md` §1.1
+//! (field order mirrors `playback.py:83-94`).
 
 use jr_adb::{DeviceInfo, DeviceState};
 use jr_core::{Point, Settings};
 use jr_engine::{Diagnostics, Status};
 use serde::Serialize;
 
-/// `/api/status` 响应 (playback.py:83-94)。
+/// `/api/status` response payload (`playback.py:83-94`).
 #[derive(Debug, Serialize)]
 pub(crate) struct StatusDto {
     state: &'static str,
@@ -18,9 +18,9 @@ pub(crate) struct StatusDto {
     discovery_error: Option<String>,
     error: Option<String>,
     route: RouteDto,
-    /// Android 恒 null (android.py:249-250)。
+    /// Always null on Android (`android.py:249-250`).
     real_current: Option<()>,
-    /// Android 恒 null (android.py:249-250)。
+    /// Always null on Android (`android.py:249-250`).
     wda_error: Option<()>,
     settings: Settings,
     current: Option<Coord>,
@@ -61,7 +61,7 @@ impl StatusDto {
     }
 }
 
-/// 坐标 — RS JSON 键 `lat`/`lng` (非 [`Point`] 的 latitude/longitude 字段名)。
+/// Wire coordinate using RS JSON keys `lat`/`lng` (distinct from [`Point`] field names).
 #[derive(Debug, Serialize)]
 struct Coord {
     lat: f64,
@@ -77,7 +77,7 @@ impl Coord {
     }
 }
 
-/// 路线段 (playback.py:88)。
+/// Serialized route segment (`playback.py:88`).
 #[derive(Debug, Serialize)]
 struct RouteDto {
     name: String,
@@ -93,20 +93,20 @@ impl RouteDto {
     }
 }
 
-/// 发现列表单设备 (playback.py:258-275); `Missing` 状态已被上游过滤。
+/// Discovered device entry (`playback.py:258-275`); `Missing` devices are filtered upstream.
 #[derive(Debug, Serialize)]
 pub(crate) struct DeviceDto {
     udid: String,
     platform: &'static str,
     #[serde(rename = "type")]
     kind: String,
-    /// 物理序列号 (`get-serialno`; 供前端把 IP/mDNS 条目合并成同一设备)。
+    /// Hardware serial (`get-serialno`) so the frontend can deduplicate IP/mDNS/USB entries.
     #[serde(skip_serializing_if = "Option::is_none")]
     serial: Option<String>,
 }
 
 impl DeviceDto {
-    /// RS `devices` 单项映射 (fleet `discovered` 复用同一形态)。
+    /// Maps a [`DeviceInfo`] into the RS `devices` item shape (reused by fleet `discovered`).
     pub(crate) fn new(info: &DeviceInfo) -> Self {
         Self {
             udid: info.serial.clone(),
@@ -116,14 +116,14 @@ impl DeviceDto {
         }
     }
 
-    /// 附加已解析的物理序列号 (discovery 缓存命中时)。
+    /// Attaches a resolved hardware serial when present in the discovery cache.
     pub(crate) fn with_serial(mut self, serial: Option<String>) -> Self {
         self.serial = serial;
         self
     }
 }
 
-/// [`DeviceState`] → RS 文本 (webui adbtools.py 状态词)。
+/// Maps [`DeviceState`] to the RS wire state label (`adbtools.py`).
 fn device_state_str(state: DeviceState) -> &'static str {
     match state {
         DeviceState::Device => "device",
@@ -133,7 +133,7 @@ fn device_state_str(state: DeviceState) -> &'static str {
     }
 }
 
-/// `/api/import` 响应 (web.py:92-93)。
+/// `/api/import` response payload (`web.py:92-93`).
 #[derive(Debug, Serialize)]
 pub(crate) struct ImportDto {
     points: Vec<Coord>,

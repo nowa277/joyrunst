@@ -1,9 +1,9 @@
-//! `POST /api/fleet/onboard` — 新设备接入编排 (对照 `joyrun_new_device.sh`:
-//! 装包 → 权限/appop → 预置 → 人脸 → 登记 → 连接)。
+//! `POST /api/fleet/onboard` — new-device onboarding pipeline (mirrors `joyrun_new_device.sh`:
+//! install APK -> grant permissions/appops -> preset -> push face -> register -> connect).
 //!
-//! 自动步骤失败不中断后续可诊断步骤; 需要人工介入的节点以 `manual` 列表返回
-//! (步骤 ok=false, detail 给出取证/操作指引)。`done` 表示全部自动步骤成功
-//! (人工节点不计入; 登录检查恒为人工节点)。
+//! Automated step failures do not abort subsequent diagnostic steps. Steps requiring human
+//! action are emitted in `manual` (`ok=false` with actionable `detail`). `done` is true iff
+//! all automated and blocking steps succeeded (non-blocking manual checks like login excluded).
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -25,11 +25,11 @@ use crate::{
     guard::{ApiError, json_ok, parse_object},
 };
 
-/// 直连 adb 步骤超时。
+/// Direct ADB shell command timeout.
 const STEP_TIMEOUT: Duration = Duration::from_secs(15);
-/// 安装 APK 的单次超时 — 大包推送可能远超普通 shell 步骤。
+/// APK install timeout (large package pushes exceed standard shell timeouts).
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
-/// 需要 `pm grant` 的运行时权限 (joyrun_new_device.sh:48-51)。
+/// Runtime permissions granted via `pm grant` (`joyrun_new_device.sh:48-51`).
 const PERMISSIONS: [&str; 4] = [
     "android.permission.CAMERA",
     "android.permission.ACCESS_FINE_LOCATION",
@@ -37,7 +37,7 @@ const PERMISSIONS: [&str; 4] = [
     "android.permission.ACTIVITY_RECOGNITION",
 ];
 
-/// `POST /api/fleet/onboard` — `{serial}` → `{steps, done, manual}`。
+/// `POST /api/fleet/onboard` — `{serial}` -> `{steps, done, manual}`.
 pub(crate) async fn post_onboard(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
     let data = match parse_object(&body) {
         Ok(data) => data,
@@ -54,7 +54,7 @@ pub(crate) async fn post_onboard(State(state): State<Arc<AppState>>, body: Bytes
     json_ok(&run(&state, serial).await)
 }
 
-/// 单步结果 — 与 preset/guard 的步骤表同形。
+/// Per-step result matching the preset/guard step table shape.
 #[derive(Debug, Serialize)]
 struct StepDto {
     step: String,
@@ -62,17 +62,17 @@ struct StepDto {
     detail: String,
 }
 
-/// 接入结果。
+/// Onboarding pipeline response payload.
 #[derive(Debug, Serialize)]
 struct OnboardOutcome {
     steps: Vec<StepDto>,
-    /// 全部自动步骤成功 (人工节点不计入)。
+    /// True when every automated (and blocking manual) step succeeded.
     done: bool,
-    /// 待人工处理的节点名。
+    /// Names of steps requiring manual operator intervention.
     manual: Vec<String>,
 }
 
-/// 流水线累加器。
+/// Accumulates step outcomes and tracks overall automated success.
 struct Pipeline {
     steps: Vec<StepDto>,
     manual: Vec<String>,
@@ -99,7 +99,7 @@ impl Pipeline {
         });
     }
 
-    /// 人工节点: step 恒 ok=false; `blocking` 表示自动流程无法继续 (计入失败)。
+    /// Records a manual step (`ok=false`); if `blocking`, marks overall `done=false`.
     fn manual_step(&mut self, name: &str, detail: impl Into<String>, blocking: bool) {
         if blocking {
             self.auto_ok = false;
@@ -121,12 +121,12 @@ impl Pipeline {
     }
 }
 
-/// 编排主流程 (单次运行, 不持有共享锁)。
+/// Executes the onboarding sequence without holding any shared locks.
 async fn run(state: &AppState, serial: &str) -> OnboardOutcome {
     let mut pipeline = Pipeline::new();
     let adb = &state.adb;
 
-    // ① get-state — 未授权/离线时提前结束并给出人工节点。
+    // 1. get-state — abort early if unauthorized or offline.
     match adb.get_state(serial).await {
         Ok(DeviceState::Device) => pipeline.step("get-state", true, "device"),
         Ok(DeviceState::Unauthorized) => {
@@ -156,7 +156,7 @@ async fn run(state: &AppState, serial: &str) -> OnboardOutcome {
         }
     }
 
-    // ② pm path 检查 / 安装补丁包。
+    // 2. Check package presence via `pm path`; install patched APK if missing.
     let installed = matches!(
         adb.shell_checked(serial, &["pm", "path", PACKAGE], STEP_TIMEOUT)
             .await,
@@ -168,7 +168,7 @@ async fn run(state: &AppState, serial: &str) -> OnboardOutcome {
         install_apk(adb, serial, &mut pipeline).await;
     }
 
-    // ③ pm grant ×4 (单条失败不中断其余权限)。
+    // 3. Grant 4 runtime permissions (continue on per-permission failure).
     let mut failed_permissions = Vec::new();
     for permission in PERMISSIONS {
         if adb
@@ -193,14 +193,14 @@ async fn run(state: &AppState, serial: &str) -> OnboardOutcome {
         );
     }
 
-    // 提前读取登记表参数 (决定 mock_location 是否需要给 app 开放)。
+    // Load registry params early to decide whether `mock_location` appop is needed.
     let doc = load_doc_or_default(&state.registry);
     let params = find_entry(&doc, serial)
         .map(preset_params)
         .unwrap_or_default();
 
-    // ④ mock location appop: 仅 settings (进程内 GpsFeed) 需要给 app 开放;
-    //    testprovider 走 shell 注入, 保持 default 避免 AppOpsManager 暴露目标 app。
+    // 4. mock_location appop: only `settings` mode (in-process GpsFeed) needs `allow`;
+    //    `testprovider` injects via shell, so keep `default` to avoid exposing the app to AppOpsManager.
     let (op_name, op_val) = if params.mode == "settings" {
         ("appops mock_location allow", "allow")
     } else {
@@ -218,7 +218,7 @@ async fn run(state: &AppState, serial: &str) -> OnboardOutcome {
         Err(error) => pipeline.step(op_name, false, error.to_string()),
     }
 
-    // ⑤ 定位总开关 (vivo 类 ROM WiFi 重连会重置; 华为 cmd location 被裁剪 → 吞错)。
+    // 5. Enable master location toggle (vivo ROMs reset on WiFi reconnect; ignore missing `cmd location` on Huawei).
     match adb
         .shell_checked(
             serial,
@@ -235,12 +235,11 @@ async fn run(state: &AppState, serial: &str) -> OnboardOutcome {
         ),
     }
 
-    // ⑤b 设备卫生检查 (v10 防检测): 高德 `setInstallHighDangerMockApp` 会枚举设备上
-    //    已装的已知虚拟定位 app 并写进质量报告交给 app 风控 (看雪 thread-293280)。
-    //    命中只警示不阻塞 (用户可能有保留理由)。
+    // 5b. Device hygiene check: AMap's `setInstallHighDangerMockApp` enumerates known
+    //     mock-GPS packages for risk telemetry. Report hits as warnings without failing onboarding.
     check_mock_apps(adb, serial, state, &mut pipeline).await;
 
-    // ⑥ 设备预置 (registry 参数或未登记默认)。
+    // 6. Apply device preset (registry params or defaults).
     match preset(adb, serial, &params).await {
         Ok(steps) => {
             let ok = steps.iter().all(|step| step.ok);
@@ -259,10 +258,10 @@ async fn run(state: &AppState, serial: &str) -> OnboardOutcome {
         Err(error) => pipeline.step("preset", false, error.to_string()),
     }
 
-    // ⑦ registry 配置了人脸 → 推送; 未配置跳过。
+    // 7. Push registered face image if configured; otherwise skip.
     push_registered_face(state, serial, &doc, &mut pipeline).await;
 
-    // ⑧ 登录检查 — 人工节点 (jrdiag 取证指引)。
+    // 8. Login verification — always a non-blocking manual step with `jrdiag` guidance.
     pipeline.manual_step(
         "登录检查",
         format!(
@@ -273,10 +272,10 @@ async fn run(state: &AppState, serial: &str) -> OnboardOutcome {
         false,
     );
 
-    // ⑨ 未登记 → upsert (port=next_port, mode auto, cadence 131)。
+    // 9. Register device if missing (assigns `next_port`, `mode="auto"`, `cadence=131`).
     register_if_missing(state, serial, &mut pipeline);
 
-    // ⑩ 连接 (已有会话视为成功)。
+    // 10. Connect session (treat existing session as success).
     let connected = if let Some(handle) = state.fleet.get(serial) {
         pipeline.step("connect", true, "会话已存在");
         Some(handle)
@@ -297,8 +296,8 @@ async fn run(state: &AppState, serial: &str) -> OnboardOutcome {
         }
     };
 
-    // ⑪ 探测结果回写 registry: mode="auto" 时固化为实际注通道 (testprovider/settings)。
-    // 后续预置据此决定是否补 `secure location_mode 3` (settings 机型必需, pitfalls #1)。
+    // 11. Persist probed channel mode back to registry when `mode="auto"`, so later presets
+    //     know whether to set `secure location_mode 3` (required for `settings` devices).
     if let Some(handle) = connected
         && let Some(mode) = handle
             .status()
@@ -311,11 +310,15 @@ async fn run(state: &AppState, serial: &str) -> OnboardOutcome {
     pipeline.finish()
 }
 
-/// ② 未安装: `RUNST_APK` 存在则 `install -r`, 否则人工节点 (ok=false)。
+/// Step 2: installs APK via `JOYRUNST_APK` (fallback `RUNST_APK`) if present, else emits a blocking manual step.
 async fn install_apk(adb: &Adb, serial: &str, pipeline: &mut Pipeline) {
-    let configured = std::env::var_os("RUNST_APK").map(PathBuf::from);
+    let configured = std::env::var_os("JOYRUNST_APK")
+        .or_else(|| std::env::var_os("RUNST_APK"))
+        .map(PathBuf::from);
     let Some(apk) = configured.filter(|path| path.is_file()) else {
-        let detail = if std::env::var_os("RUNST_APK").is_some() {
+        let detail = if std::env::var_os("JOYRUNST_APK").is_some()
+            || std::env::var_os("RUNST_APK").is_some()
+        {
             "RUNST_APK 指向的 APK 不存在, 无法安装补丁包".to_owned()
         } else {
             "未安装补丁包: 设置 RUNST_APK 指向补丁 APK 后重试, 或手动安装".to_owned()
@@ -338,9 +341,9 @@ async fn install_apk(adb: &Adb, serial: &str, pipeline: &mut Pipeline) {
     }
 }
 
-/// ⑦ registry `face` 非空 → `jr_preset::push_face`。
-/// 登记行按物理序列号建键; 无线会话传入的 serial 可能是 IP:port —
-/// 先经发现层解析物理序列号再查找 (push 仍用原 serial, 即当前可用传输)。
+/// Step 7: pushes the registry `face` image if non-empty.
+/// Resolves wireless `IP:port` serials to their hardware serial for registry lookup,
+/// while still pushing over the active ADB transport `serial`.
 async fn push_registered_face(
     state: &AppState,
     serial: &str,
@@ -371,8 +374,7 @@ async fn push_registered_face(
     }
 }
 
-/// ⑨ 未登记设备 upsert; 已登记只报告 alias。
-/// ⑪ 探测结果回写: registry 条目 mode=="auto" 时固化为实际通道。
+/// Step 11: persists the probed channel mode back to the registry when `mode == "auto"`.
 fn persist_probed_mode(
     state: &AppState,
     serial: &str,
@@ -407,16 +409,17 @@ fn persist_probed_mode(
     }
 }
 
+/// Step 9: upserts an unregistered device or backfills WiFi on an existing entry.
 fn register_if_missing(state: &AppState, serial: &str, pipeline: &mut Pipeline) {
     let mut doc = load_doc_or_default(&state.registry);
-    // 无线会话的 serial 可能是 IP:port — 先解析物理序列号再匹配;
-    // 匹配到已登记行时回填 wifi (否则人脸/守卫按 udid 永远找不到该行)。
+    // Resolve hardware serial for wireless `IP:port` sessions before matching;
+    // backfill `wifi` on hit so face/guard lookups by udid succeed later.
     let physical = state
         .fleet
         .discovery()
         .registry_serial_of(serial)
         .unwrap_or_else(|| serial.to_owned());
-    // 先在可变借用了结 wifi 回填, 再落盘 (借用随后结束, save 需要整份 doc)。
+    // Complete the mutable borrow for WiFi backfill before saving the full document.
     let mut backfill_wifi = false;
     let mut matched_alias: Option<String> = None;
     if let Some((alias, entry)) = doc
@@ -469,7 +472,7 @@ fn register_if_missing(state: &AppState, serial: &str, pipeline: &mut Pipeline) 
     }
 }
 
-/// 从 serial 派生合法 alias (`^[a-z][a-z0-9_]*$`), 冲突时追加序号。
+/// Derives a valid registry alias (`^[a-z][a-z0-9_]*$`) from `serial`, suffixing on collision.
 fn unique_alias(doc: &RegistryDoc, serial: &str) -> String {
     let slug: String = serial
         .chars()
@@ -490,7 +493,7 @@ fn unique_alias(doc: &RegistryDoc, serial: &str) -> String {
     candidate
 }
 
-/// [`DeviceState`] → 步骤 detail 文本。
+/// Maps [`DeviceState`] to a step detail label.
 fn state_label(state: DeviceState) -> &'static str {
     match state {
         DeviceState::Device => "device",
@@ -500,9 +503,8 @@ fn state_label(state: DeviceState) -> &'static str {
     }
 }
 
-/// 已知虚拟定位 app 包名 (高德风控枚举对象, 看雪 thread-293280)。
-/// 各包名均为公开应用市场可查的主流假定位 app; 名单可用
-/// `<registry 目录>/mockapps.txt` 追加 (一行一个包名, `#` 注释)。
+/// Known mock-GPS package names checked by AMap risk telemetry (`setInstallHighDangerMockApp`).
+/// Additional packages can be appended via `<registry_dir>/mockapps.txt` (one per line, `#` comments).
 const KNOWN_MOCK_APPS: [&str; 6] = [
     "com.incorporateapps.fakegps_fre",
     "com.incorporateapps.fakegps_route",
@@ -512,8 +514,8 @@ const KNOWN_MOCK_APPS: [&str; 6] = [
     "com.theappninjas.fakegpsjoystick",
 ];
 
-/// ⑤b 设备卫生: `pm list packages -3` 比对已知虚拟定位 app。
-/// 命中恒 ok=true (不计入失败), detail 带卸载建议。
+/// Step 5b: scans `pm list packages -3` against known mock-GPS apps.
+/// Always records `ok=true` (advisory only) with uninstall guidance on hits.
 async fn check_mock_apps(adb: &Adb, serial: &str, state: &AppState, pipeline: &mut Pipeline) {
     let extra = mock_app_extra_list(state);
     let total = KNOWN_MOCK_APPS.len() + extra.len();
@@ -552,7 +554,7 @@ async fn check_mock_apps(adb: &Adb, serial: &str, state: &AppState, pipeline: &m
     }
 }
 
-/// 用户自定义补充名单: `<registry 目录>/mockapps.txt`, 一行一个包名, `#` 注释。
+/// Loads optional extra package names from `<registry_dir>/mockapps.txt` (`#` comments ignored).
 fn mock_app_extra_list(state: &AppState) -> Vec<String> {
     let Some(dir) = state.registry.path().parent() else {
         return Vec::new();

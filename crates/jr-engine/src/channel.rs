@@ -1,9 +1,8 @@
-//! 注入通道 — 逐命令复刻 `reference/mockrunning/src/ios_location_controller/android.py`。
+//! Android location injection channels (`testprovider` and `settings`).
 //!
-//! 两条通道 ([`ChannelMode::TestProvider`] / [`ChannelMode::Settings`]) 在 connect 时
-//! 通过 `cmd location help` 探测选定 (android.py:150-164); 所有 adb 写入都经
-//! [`jr_adb::Adb::shell_checked`], 唯一需要原始输出的是 help 探测的
-//! 退出码 -1/255 特判 (android.py:80-91, 走 [`jr_adb::Adb::run_split`])。
+//! Channel selection happens at connect time by probing `cmd location help`. All ADB writes go
+//! through [`jr_adb::Adb::shell_checked`]; only the help probe uses [`jr_adb::Adb::run_split`]
+//! to tolerate ROMs that exit with `-1`/`255` on valid help output.
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration, time::Instant};
 
@@ -14,7 +13,7 @@ use serde::Serialize;
 
 use crate::{ADB_TIMEOUT, CLEAR_TIMEOUT, EngineError, PACKAGE, Target};
 
-/// 定位测试源 (android.py:31)。JSON 形态与 RS 一致: `"gps" | "network" | "both"`。
+/// Target mock location provider. Serializes as `"gps" | "network" | "both"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
@@ -34,7 +33,7 @@ impl Provider {
     }
 }
 
-/// 注入模式 — RS diagnostics.mode: `"testprovider" | "settings"`。
+/// Active injection channel mode (`diagnostics.mode`: `"testprovider" | "settings"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ChannelMode {
@@ -42,7 +41,7 @@ pub enum ChannelMode {
     Settings,
 }
 
-/// Android 测试条件 — android.py:15-45, JSON 键位与 RS 完全一致。
+/// Per-connection Android mock-location options.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct AndroidOptions {
     pub provider: Provider,
@@ -63,11 +62,11 @@ impl Default for AndroidOptions {
 }
 
 impl AndroidOptions {
-    /// 解析 connect 请求里的 `android_options` — android.py:24-45。
-    /// `None` → 默认值; 非对象 / 未知键 → "Invalid Android test options"。
+    /// Parses `android_options` from a connect request.
+    /// `None` yields defaults; non-objects or unknown keys return `"Invalid Android test options"`.
     ///
     /// # Errors
-    /// 校验失败时 [`EngineError::Invalid`], 文本与 RS 一致。
+    /// Returns [`EngineError::Invalid`] on schema or range validation failure.
     pub fn parse(value: Option<&serde_json::Value>) -> Result<Self, EngineError> {
         let Some(value) = value else {
             return Ok(Self::default());
@@ -104,7 +103,7 @@ impl AndroidOptions {
     }
 }
 
-/// 数字校验 — android.py:36-44 (bool 不算数, 必须有限, 0.1..=maximum)。
+/// Validates a finite numeric option in `0.1..=maximum` (rejects booleans).
 fn number(value: &serde_json::Value, name: &str, maximum: f64) -> Result<f64, EngineError> {
     if value.is_boolean() || !value.is_number() {
         return Err(EngineError::Invalid(format!("{name} must be a number")));
@@ -118,7 +117,7 @@ fn number(value: &serde_json::Value, name: &str, maximum: f64) -> Result<f64, En
     Ok(n)
 }
 
-/// 单 provider 的最近一次注入 (android.py:208)。
+/// Most recent location injected into a single provider.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Injection {
     pub lat: f64,
@@ -126,7 +125,7 @@ pub struct Injection {
     pub accuracy_m: f64,
 }
 
-/// RS diagnostics (android.py:129-132) — JSON 键位不变。
+/// Channel diagnostics payload exposed in status snapshots.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Diagnostics {
     pub horizontal_accuracy: bool,
@@ -138,16 +137,15 @@ pub struct Diagnostics {
     pub injections: BTreeMap<String, Injection>,
 }
 
-/// 注入通道抽象。实现方必须把 `jrgps_feed`/`jrpos` 的写入限制在 [`arm`]/[`clear`]
-/// (结构性不变量, 见 crate 文档)。
+/// Abstraction over an Android location injection backend.
+/// Implementations must restrict `jrgps_feed`/`jrpos` mutations to [`Self::arm`] and [`Self::clear`].
 #[async_trait]
 pub trait InjectChannel: Send {
-    /// 下发一个点。`Ok(false)` = 被节流跳过, 未实际下发 (android.py:196-199)。
-    /// `accuracy_factor` 为拟真精度漂移因子 (realism, 常态 1.0), 实现方乘在
-    /// provider 基准精度上并钳到 ≥3 m。
+    /// Injects a single coordinate. Returns `Ok(false)` when throttled and skipped.
+    /// `accuracy_factor` (normally `1.0`) scales the provider's base accuracy and is clamped to >=3 m.
     ///
     /// # Errors
-    /// 坐标非法 ([`EngineError::Invalid`]) 或 adb 失败。
+    /// Returns [`EngineError::Invalid`] for out-of-range coordinates or an ADB/channel error on failure.
     async fn set_point(
         &mut self,
         point: Point,
@@ -155,33 +153,33 @@ pub trait InjectChannel: Send {
         force: bool,
     ) -> Result<bool, EngineError>;
 
-    /// 置 `jrgps_feed=1` (settings 通道); testprovider 通道为无操作。
-    /// connect 成功与 start 都会调用 — 幂等, 是 stop→start 死注入 (pitfalls #R7) 的修复点。
+    /// Arms injection (`jrgps_feed=1` on `settings`; re-ensures test providers on `testprovider`).
+    /// Called idempotently on connect and start so `stop -> start` never leaves injection dead.
     ///
     /// # Errors
-    /// adb 失败。
+    /// Returns an error if the underlying ADB command fails.
     async fn arm(&mut self) -> Result<(), EngineError>;
 
-    /// 清理注入: settings → feed=0 + 删 jrpos; testprovider → 逐个 remove-test-provider。
+    /// Clears active injection state (`jrgps_feed=0` + delete `jrpos` on `settings`;
+    /// removes registered test providers on `testprovider`).
     ///
     /// # Errors
-    /// 任一步失败 → [`EngineError::Channel`], 文本与 RS 对齐。
+    /// Returns [`EngineError::Channel`] if any cleanup command fails.
     async fn clear(&mut self) -> Result<(), EngineError>;
 
-    /// 最终关闭: clear + 还原 shell 的 mock_location appop (仅 testprovider, android.py:242-247)。
+    /// Final teardown: clears active injection and restores modified `mock_location` appops.
     ///
     /// # Errors
-    /// 同 [`clear`]。
+    /// Same as [`Self::clear`].
     async fn shutdown(&mut self) -> Result<(), EngineError>;
 
     fn mode(&self) -> ChannelMode;
     fn diagnostics(&self) -> Diagnostics;
-    /// 通道实际绑定的设备序列号 (自动选机时为探测到的真实 serial,
-    /// 对应 RS playback.py:172 的 `device.udid or request.udid`)。
+    /// Resolved transport serial bound to this channel (populated from auto-selection when empty).
     fn udid(&self) -> &str;
 }
 
-/// 通道工厂 — 状态机经它创建通道; 测试用 mock 实现替换 (test-util)。
+/// Factory for creating [`InjectChannel`] instances (swapped with a mock under `test-util`).
 #[async_trait]
 pub trait ChannelSpawner: Send + Sync {
     async fn spawn_channel(
@@ -192,7 +190,7 @@ pub trait ChannelSpawner: Send + Sync {
     ) -> Result<Box<dyn InjectChannel>, EngineError>;
 }
 
-/// 真机工厂: 探测 ROM 能力并返回对应通道。
+/// Production spawner that probes ROM capabilities and constructs a real channel.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RealSpawner;
 
@@ -208,10 +206,10 @@ impl ChannelSpawner for RealSpawner {
     }
 }
 
-/// 连接设备并探测注入模式 — android.py:139-174。
+/// Connects to an Android target and selects the supported injection channel.
 ///
 /// # Errors
-/// 设备不在线 / ROM 两条通道都不支持 → [`EngineError::Channel`], 文本与 RS 一致。
+/// Returns [`EngineError::Channel`] if the device is offline/unauthorized or neither channel is supported.
 pub async fn connect(
     adb: Arc<Adb>,
     target: Target,
@@ -221,8 +219,7 @@ pub async fn connect(
     if let Target::Address(address) = &target {
         adb.connect_wifi(address).await?;
     }
-    // Target::Udid("") 表示"自动选择唯一已授权设备" — RS connect 不传 udid 时的语义
-    // (android.py:143-147)。jr-server 在请求无 udid/address 时传 Udid("")。
+    // Empty `Target::Udid("")` requests auto-selection of the sole authorized device.
     if udid.is_empty() {
         let devices = adb.devices().await?;
         let authorized: Vec<_> = devices
@@ -246,13 +243,13 @@ pub async fn connect(
     if help.has_test_provider {
         testprovider_connect(adb, udid, options, help).await
     } else {
-        // arm 不在这里调用: `jrgps_feed` 的时机由状态机统一掌控 (connect 成功后调
-        // arm, 与 start 的 re-arm 同一入口 — 结构性修复 pitfalls #R7)
+        // Do not arm here: the state machine owns `jrgps_feed` lifecycle and calls `arm()`
+        // uniformly on connect and start.
         Ok(Box::new(settings_connect(adb, udid, options).await?))
     }
 }
 
-/// `cmd location help` 探测结果 (android.py:150-152 + 80-91 特判)。
+/// Result of probing `cmd location help` for test-provider support.
 struct HelpProbe {
     has_test_provider: bool,
 }
@@ -261,8 +258,8 @@ async fn help_probe(adb: &Adb, udid: &str) -> Result<HelpProbe, EngineError> {
     let args = ["-s", udid, "shell", "cmd", "location", "help"];
     let out = adb.run_split(&args, ADB_TIMEOUT).await?;
     let merged = format!("{}{}", out.stdout, out.stderr);
-    // android.py:83-91: 退出码 -1/255 且 stderr 干净且输出带 "Location service commands:"
-    // 头 → 视为有效 help (部分 ROM 的怪癖)。
+    // Some ROMs exit with -1/255 on `cmd location help` while writing valid help text to stdout
+    // with an empty stderr; treat that as success when the expected header is present.
     let quirk_ok = (out.exit_code == -1 || out.exit_code == 255)
         && out.stderr.is_empty()
         && help_header_ok(&out.stdout);
@@ -274,7 +271,7 @@ async fn help_probe(adb: &Adb, udid: &str) -> Result<HelpProbe, EngineError> {
     })
 }
 
-/// `(?m)^Location service commands:[ \t]*\r?$` 的手工实现 (python regex 语义)。
+/// Matches `(?m)^Location service commands:[ \t]*\r?$` without pulling in regex.
 fn help_header_ok(stdout: &str) -> bool {
     stdout.lines().any(|line| {
         let line = line.strip_suffix('\r').unwrap_or(line);
@@ -286,7 +283,7 @@ fn truncate500(text: &str) -> String {
     text.chars().take(500).collect()
 }
 
-/// f64 → Python str() 风格文本 ("5.0" 而非 "5"), 保持与 RS 写入字节一致。
+/// Formats an `f64` with Python `str()`-style trailing `.0` for integer values.
 fn fmt_num(value: f64) -> String {
     let s = format!("{value}");
     if s.contains('.') { s } else { format!("{s}.0") }
@@ -327,7 +324,7 @@ async fn testprovider_connect(
     let original = parse_mock_mode(&mode_out)
         .or_else(|| (mode_out.contains("No operations")).then(|| "default".to_owned()))
         .ok_or_else(|| {
-            // 原文随错误带回 — 机型输出差异可自诊断 (RS 文案 + 诊断扩展)
+            // Include raw stdout so vendor-specific appops output formats remain self-diagnosing.
             EngineError::Channel(format!(
                 "Cannot determine original mock-location permission (raw: {mode_out:?})"
             ))
@@ -355,9 +352,9 @@ async fn testprovider_connect(
     }))
 }
 
-/// 解析 appops 输出里的 mock_location 值 — android.py:155-159 的正则语义
-/// (`mock_location:\s*(allow|ignore|deny|default|foreground)` 子串匹配):
-/// 值后允许任意后缀 (部分 ROM 会在值后附加时间/说明), 前缀匹配而非整 token 相等。
+/// Extracts the `mock_location` mode from `appops get` output.
+/// Matches `mock_location:\s*(allow|ignore|deny|default|foreground)` as a prefix, allowing
+/// vendor-specific trailing metadata (e.g., timestamps) after the mode token.
 fn parse_mock_mode(text: &str) -> Option<String> {
     const VALUES: [&str; 5] = ["allow", "ignore", "deny", "default", "foreground"];
     for line in text.lines() {
@@ -405,7 +402,7 @@ async fn settings_connect(
     })
 }
 
-/// testprovider 通道 — android.py:192-247。
+/// `cmd location providers` test-provider injection channel.
 #[derive(Debug)]
 pub struct TestProviderChannel {
     adb: Arc<Adb>,
@@ -426,7 +423,7 @@ impl TestProviderChannel {
         }
     }
 
-    /// 注册测试 provider 并启用 (android.py:204-217 的命令序列)。
+    /// Registers and enables a mock location test provider.
     async fn add_test_provider(&self, name: &str) -> Result<(), EngineError> {
         self.adb
             .shell_checked(
@@ -462,9 +459,9 @@ impl TestProviderChannel {
         Ok(())
     }
 
-    /// 确保 provider 处于 test 状态。真机发现: Joyrun 启动跑步时会把 shell 注册的
-    /// test provider 还原成非 test provider, 后续 set-test-provider-location 报
-    /// "not a test provider"。这里先 remove 残留再重新 add, 使状态可恢复。
+    /// Ensures `provider` is registered as a test provider.
+    /// Starting a run in Joyrun can strip shell-registered test providers, causing subsequent
+    /// injections to fail with `"not a test provider"`; removing stale state first keeps recovery idempotent.
     async fn ensure_provider(&mut self, provider: Provider) -> Result<(), EngineError> {
         if self.providers.contains(&provider) {
             return Ok(());
@@ -535,7 +532,7 @@ impl InjectChannel for TestProviderChannel {
         let location = format!("{lat:.8},{lon:.8}");
         let mut sent = false;
         for provider in selected {
-            // network 测试源有独立节拍, 不回补错过的更新 (android.py:196-199)。
+            // Network provider runs on its own throttle cadence and drops skipped ticks rather than bursting.
             if !force
                 && *provider == Provider::Network
                 && self
@@ -552,11 +549,11 @@ impl InjectChannel for TestProviderChannel {
                 Provider::Network => self.options.network_accuracy,
                 Provider::Both => unreachable!(),
             };
-            // 拟真精度漂移 (realism.accuracy_factor), 钳到 ≥3 m 不违背常识。
+            // Apply realism accuracy drift, clamped to >=3 m to stay physically plausible.
             let accuracy = (base * accuracy_factor).max(3.0);
             if let Err(error) = self.set_test_location(name, &location, accuracy).await {
-                // Joyrun 启动跑步时会把 test provider 还原为非 test 状态; 重新注册后
-                // 重试一次, 避免整个会话掉线/冻结在起点。
+                // Joyrun can reset the test provider on run start; re-register and retry once
+                // instead of faulting the session.
                 if error.to_string().contains("not a test provider") {
                     tracing::warn!(
                         udid = %self.udid,
@@ -585,8 +582,8 @@ impl InjectChannel for TestProviderChannel {
     }
 
     async fn arm(&mut self) -> Result<(), EngineError> {
-        // connect 成功与每次 start 都重新确保 test provider 处于 test 状态:
-        // Joyrun/系统可能在上一次播放后把它还原, 导致后续注入全部失败。
+        // Re-verify test-provider registration on connect and every start; the OS or target app
+        // may have cleared it since the previous run.
         let selected: Vec<Provider> = match self.options.provider {
             Provider::Gps => vec![Provider::Gps],
             Provider::Network => vec![Provider::Network],
@@ -661,13 +658,13 @@ impl InjectChannel for TestProviderChannel {
 }
 
 impl AndroidOptions {
-    /// network_interval 以 Duration 参与节流。
+    /// Returns `network_interval` as a [`Duration`] for throttling.
     fn network_interval_dur(&self) -> Duration {
         Duration::from_secs_f64(self.network_interval)
     }
 }
 
-/// settings 通道 — android.py:166-191, 212-226。执行端在手机内 GpsFeed。
+/// `settings put global` injection channel consumed by the on-device `GpsFeed` hook.
 #[derive(Debug)]
 pub struct SettingsChannel {
     adb: Arc<Adb>,
@@ -692,7 +689,7 @@ impl InjectChannel for SettingsChannel {
         {
             return Err(EngineError::Invalid("Invalid coordinates".into()));
         }
-        // 拟真精度漂移 (realism.accuracy_factor), 钳到 ≥3 m; 设备端 GpsFeed 原样使用。
+        // Apply realism accuracy drift, clamped to >=3 m; consumed verbatim by on-device GpsFeed.
         let accuracy = (self.options.gps_accuracy * accuracy_factor).max(3.0);
         let value = format!("{lat:.8},{lon:.8},{}", fmt_num(accuracy));
         self.adb
@@ -744,7 +741,7 @@ impl InjectChannel for SettingsChannel {
 
     async fn shutdown(&mut self) -> Result<(), EngineError> {
         self.clear().await?;
-        // 退出 settings 会话时同步撤销目标 app 的 mock_location appop, 避免平时残留风控痕迹。
+        // Revoke the target app's `mock_location` appop on teardown to leave no residual trace.
         let _ = self
             .adb
             .shell_checked(
@@ -777,7 +774,7 @@ impl InjectChannel for SettingsChannel {
     }
 }
 
-/// 清理错误汇聚 — android.py:223-225 / 239-240 的消息文本。
+/// Aggregates non-empty cleanup errors into a single channel error.
 fn finish_clear(errors: Vec<String>) -> Result<(), EngineError> {
     if errors.is_empty() {
         return Ok(());

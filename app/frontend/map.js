@@ -1,25 +1,27 @@
-// runst 前端地图桥 — 独立 vanilla JS, 不依赖构建工具。
-// 职责: 把 Leaflet 的命令式操作收敛到 window.RunstMap, 供 Leptos (wasm) 通过
-// js_sys::Function 调用。Leaflet 从 window.L 取 (index.html 先加载 leaflet.js)。
+// joyrunst frontend map bridge — standalone vanilla JS (no build step).
+// Exposes imperative Leaflet operations on window.JoyrunstMap (with a legacy
+// window.RunstMap alias) so Leptos (wasm) can drive the map via js_sys::Function.
+// Expects window.L from leaflet.js loaded ahead of this script in index.html.
 //
-// 设计: 页面级单实例常驻地图 (M4)。init 一次, 会话切换只调用 setRoute/
-// setPlayback, 不再 destroy/init。颜色与 docs/design/DESIGN.md 的 Linear token 对齐。
+// Lifecycle: page-level singleton map. Initialized once; switching sessions
+// updates overlays via setRoute/setPlayback without destroying the map instance.
+// Colors track the Ember design tokens in docs/design/DESIGN.md.
 //
 // API:
-//   RunstMap.init(divId, callbacks, options?) -> boolean
+//   JoyrunstMap.init(divId, callbacks, options?) -> boolean
 //     callbacks: {onClick(lat,lng), onDragEnd(index,lat,lng), onRightClick(index),
 //                 onTileError(message), onTileFallback(theme), onConnectivity(online)}
 //     options: {theme: "dark"|"light"}
-//   RunstMap.setRoute(pointsJson, fit?)   // [{lat,lng}, ...] JSON 字符串或数组
-//   RunstMap.getRoute() -> string
-//   RunstMap.setView(lat, lng, zoom)
-//   RunstMap.setPlayback(lat, lng)
-//   RunstMap.clearPlayback()
-//   RunstMap.setMode("view"|"edit")
-//   RunstMap.setTiles("dark"|"light")
-//   RunstMap.fitRoute()
-//   RunstMap.invalidateSize()
-//   RunstMap.destroy()
+//   JoyrunstMap.setRoute(pointsJson, fit?)   // [{lat,lng}, ...] JSON string or array
+//   JoyrunstMap.getRoute() -> string
+//   JoyrunstMap.setView(lat, lng, zoom)
+//   JoyrunstMap.setPlayback(lat, lng)
+//   JoyrunstMap.clearPlayback()
+//   JoyrunstMap.setMode("view"|"edit")
+//   JoyrunstMap.setTiles("dark"|"light")
+//   JoyrunstMap.fitRoute()
+//   JoyrunstMap.invalidateSize()
+//   JoyrunstMap.destroy()
 (function () {
   "use strict";
 
@@ -27,9 +29,9 @@
   var DANGER = "#e5484d";
   var TILE_ERROR_NOTICE = 3;
 
-  // CARTO dark_all 现已要求 API key (无 key 瓦片带 "API KEY REQUIRED" 水印),
-  // 因此深色底图改为 OSM 瓦片 + CSS 反色滤镜 (.map-dark-tiles, 只作用于
-  // tile pane, 不影响路线/marker)。浅色回退 = 去掉滤镜。
+  // CARTO dark_all now requires an API key (unkeyed tiles watermark "API KEY REQUIRED").
+  // Dark mode therefore uses OSM tiles with a CSS inversion filter scoped to
+  // .leaflet-tile-pane (.map-dark-tiles) so routes and markers stay uninverted.
   var OSM_TILES = {
     url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     options: {
@@ -45,7 +47,7 @@
 
   function leaflet() {
     if (!window.L) {
-      throw new Error("Leaflet 未加载 (window.L 不存在)");
+      throw new Error("Leaflet is not loaded (window.L is undefined)");
     }
     return window.L;
   }
@@ -80,8 +82,9 @@
     return points;
   }
 
-  // 圆点样式: L.CircleMarker 不支持拖拽, 使用 divIcon 的 L.Marker 提供
-  // 圆形外观 + draggable 语义; 颜色由 styles.css 的 token 决定。
+  // L.CircleMarker is not draggable; use a divIcon L.Marker for circular dot
+  // visuals with native drag semantics (styled via tokens in styles.css).
+  // Keep .runst-route-dot class name stable for GUI test selectors.
   function dotIcon() {
     return L.divIcon({
       className: "runst-route-dot",
@@ -120,7 +123,7 @@
         state.tileErrors += 1;
         if (state.tileErrors >= TILE_ERROR_NOTICE && !state.tileErrorNotified) {
           state.tileErrorNotified = true;
-          callback("onTileError")("底图瓦片加载失败 — 检查网络后重试");
+          callback("onTileError")("Map tiles failed to load — check network and retry");
         }
       });
       layer.on("tileload", function () {
@@ -155,7 +158,7 @@
     }
   }
 
-  window.RunstMap = {
+  window.JoyrunstMap = {
     init: function (divId, callbacks, options) {
       var L = leaflet();
 
@@ -203,7 +206,7 @@
       installConnectivityListeners();
       callback("onConnectivity")(navigator.onLine !== false);
 
-      // 容器可能刚插入 DOM, 下一帧再校正尺寸。
+      // Re-measure after layout settles when container was just mounted into the DOM.
       window.setTimeout(function () {
         if (state && state.map === map) {
           map.invalidateSize();
@@ -242,7 +245,7 @@
           draggable: state.editing,
           bubblingMouseEvents: false,
           keyboard: false,
-          title: "点 " + (index + 1) + " (拖动移动 / 右键删除)",
+          title: "Point " + (index + 1) + " (drag to move / right-click to delete)",
         });
         marker.on("dragend", function (event) {
           if (!state || !state.editing) {
@@ -264,7 +267,7 @@
         state.markers.push(marker);
       });
 
-      // 只在显式请求时缩放: 编辑中的加点/拖拽不打断用户视角。
+      // Only refit viewport when explicitly requested so edits do not hijack pan/zoom.
       if (fit === true) {
         var bounds = L.latLngBounds(latlngs);
         if (bounds.isValid()) {
@@ -311,7 +314,7 @@
           fillColor: DANGER,
           fillOpacity: 1,
         }).addTo(state.map);
-        state.playback.bindTooltip("当前位置", { permanent: false });
+        state.playback.bindTooltip("Current position", { permanent: false });
       } else {
         state.playback.setLatLng([latitude, longitude]);
       }
@@ -370,4 +373,7 @@
       state = null;
     },
   };
+
+  // Backward-compatible alias preserved for existing GUI tests and callers.
+  window.RunstMap = window.JoyrunstMap;
 })();

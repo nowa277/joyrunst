@@ -1,6 +1,6 @@
-//! jr-server 集成测试 — RS web.py 行为契约, tower oneshot 直打 router。
+//! `jr-server` integration tests — RS `web.py` wire contract exercised via `tower::ServiceExt::oneshot`.
 //!
-//! 全部走 MockSpawner + `Adb::from_path("/nonexistent")`, 无真机/真 adb。
+//! Runs fully offline with `MockSpawner` and `Adb::from_path("/nonexistent")` (no device/adb).
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -13,10 +13,10 @@ use jr_engine::{ChannelMode, ChannelSpawner, Fleet, WatchdogPolicy, mock::MockSp
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-/// 默认 Host 头 (RS 只放行 localhost/127.0.0.1)。
+/// Default `Host` header (guard layer allows only `localhost` / `127.0.0.1`).
 const HOST: &str = "127.0.0.1:8765";
 
-/// 测试 fixture — router 持有临时状态目录 (Fleet 每设备 session 文件落此)。
+/// Test fixture pairing the router with a temp state dir for fleet session files.
 struct TestApp {
     router: axum::Router,
     _dir: tempfile::TempDir,
@@ -30,7 +30,7 @@ impl std::ops::Deref for TestApp {
     }
 }
 
-/// 无设备全链路 router (settings 通道 mock)。
+/// Builds a deviceless router backed by a `Settings`-mode `MockSpawner`.
 fn router() -> TestApp {
     let dir = tempfile::tempdir().expect("tempdir");
     let state_dir = dir.path().join("state");
@@ -90,8 +90,7 @@ async fn post_raw(
         .method("POST")
         .uri(path)
         .header(header::HOST, host)
-        // 真实 HTTP 客户端 (curl/浏览器) 对定长 body 总是带 Content-Length;
-        // oneshot 不会自动补, 由测试显式提供
+        // Real HTTP clients send Content-Length for fixed bodies; oneshot does not add it automatically.
         .header(header::CONTENT_LENGTH, body.len());
     if let Some(origin) = origin {
         builder = builder.header(header::ORIGIN, origin);
@@ -103,18 +102,18 @@ async fn post_raw(
     send(app, request).await
 }
 
-/// 标准 POST: 无 Origin (脚本语义), application/json。
+/// Standard script-style POST (no `Origin`, `Content-Type: application/json`).
 async fn post_json(app: &axum::Router, path: &str, body: &str) -> (StatusCode, Value) {
     post_raw(app, path, HOST, None, Some("application/json"), body).await
 }
 
-/// 合法两点路线 (间距 > 0.1 m)。
+/// Valid two-point route (spacing > 0.1 m).
 const VALID_ROUTE: &str = r#"{"points":[{"lat":31.0,"lng":121.0},{"lat":31.01,"lng":121.01}]}"#;
 
 #[tokio::test]
 async fn status_requires_active_session_and_matches_rs_shape() {
     let app = router();
-    // M2: 无活动会话时单设备端点统一 400 (health 不受影响)
+    // Single-device endpoints return 400 when no session is active (`/api/health` exempt).
     let (status, body) = get_json(&app, "/api/status", HOST).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "no active device");
@@ -202,7 +201,7 @@ async fn route_validation_error_texts_match_rs() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "Route must contain 2 to 10000 nodes");
 
-    // 坐标范围/零长度由引擎校验 — 需要活动会话
+    // Coordinate range and zero-length validation run in the engine (requires active session).
     let (status, body) = post_json(&app, "/api/connect", r#"{"platform":"android"}"#).await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
 
@@ -260,7 +259,7 @@ async fn settings_merge_defaults_and_reject_unknown_field() {
     let (status, body) = post_json(&app, "/api/settings", r#"{"speed_kmh":13.33}"#).await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["settings"]["speed_kmh"], 13.33);
-    // 合并默认: 未发送的 loop 保持 false
+    // Default merging: omitted `loop` stays false.
     assert_eq!(body["settings"]["loop"], false);
     assert_eq!(body["settings"]["interval"], 1.0);
     assert_eq!(body["settings"]["random_seed"], 42);
@@ -292,7 +291,7 @@ async fn import_valid_doctype_oversize_and_name_truncation() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "XML entities are not supported");
 
-    // 略小于 2.5MB body 上限的 2MB+ 文本, 触发 GpxError::TooLarge
+    // >2 MB GPX inside the 2.5 MB body limit triggers `GpxError::TooLarge`.
     let oversize = format!("{{\"gpx\":\"{}\"}}", "x".repeat(2_100_000));
     let (status, body) = post_json(&app, "/api/import", &oversize).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -339,11 +338,11 @@ async fn host_denied_origin_denied_and_tauri_origin_allowed() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body["error"], "Origin denied");
 
-    // 单设备端点绑定活动会话 — 先建立 mock 会话
+    // Single-device endpoints require an active session first.
     let (status, body) = post_json(&app, "/api/connect", r#"{"platform":"android"}"#).await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
 
-    // Tauri GUI 源放行
+    // Tauri GUI origin is allowlisted.
     let (status, body) = post_raw(
         &app,
         "/api/clear-route",

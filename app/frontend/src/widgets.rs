@@ -1,19 +1,25 @@
-//! runst widgets — Bencho 交互组件的 Leptos 0.8 CSR 移植 (MIT, bencho.dev/licence)。
+//! joyrunst widgets — Leptos 0.8 CSR port of Bencho interactive controls (MIT, bencho.dev/licence).
 //!
-//! 原版为 React + framer-motion; 此处按行为 1:1 移植, spring 数学取自
-//! RollingCounter 随附的 lab/spring (帧化 dt: 阻尼按 `d^dt` 衰减, 掉帧等价)。
-//! 尺寸从 Bencho 的 46px 基准缩到 runst 32px 控件体系, 缩放比在常量处注明。
-//! Bencho 设计 token 一律映射 runst 既有 token (styles.css `--ink/--surface-*`
-//! 等), 组件自身不定义全局变量。rAF 循环: 状态在 Rc/RefCell, 帧闭包存于组件级
-//! slot 并自续帧, 需要继续才续 — 与原版"安定即停车"一致; on_cleanup 丢弃闭包
-//! 斩断 Loop→Closure→Loop 的 Rc 环。
+//! 1:1 behavioral port of the React + framer-motion originals. Spring physics
+//! follow RollingCounter's `lab/spring` model (60 Hz frame-normalized `dt` with
+//! exponential damping `d^frame`, making dropped frames energy-equivalent).
+//! Geometry is scaled from Bencho's 46px baseline to joyrunst's 32px control
+//! system (scale factors noted on constants). All styling binds directly to
+//! existing joyrunst CSS tokens (`--ink`, `--surface-*` in `styles.css`) without
+//! introducing component-global variables. Each widget drives a self-stopping
+//! `requestAnimationFrame` loop whose state lives in `Rc<RefCell<...>>` and
+//! whose frame closure is cached in a per-component slot, scheduling the next
+//! frame only while motion remains unsettled.
 //!
-//! - [`RollingCounter`] — 里程计数字: 列进位/错峰/长按加速/竖拖惯性。
-//!   列规格自由: 整数 ([`int_cols`])、一位小数 ([`decimal_cols`])、配速 m:ss
-//!   (60 秒进位的非十进制列, [`pace_cols`])。
-//! - [`WakeSlider`] — 无拇指条形滑条: 拖快了扫过的条带弹起回落 (速度尾迹)。
-//! - [`LiquidToggle`] — 液滴开关: 单体沿运动方向拉伸 (面积守恒) + hover 鼓起;
-//!   受控模式 (`checked` + `on_change`), 不需要 goo filter (原 RECONSTRUCTED 版)。
+//! - [`RollingCounter`] — odometer readout with column carry, right-to-left
+//!   stagger, press-and-hold acceleration, and vertical drag/fling inertia.
+//!   Supports arbitrary radices: integers ([`int_cols`]), tenths ([`decimal_cols`]),
+//!   and `m:ss` pace with a base-6 tens-of-seconds column ([`pace_cols`]).
+//! - [`WakeSlider`] — thumbless bar slider whose swept bars spike proportionally
+//!   to pointer velocity and decay exponentially into a trailing wake.
+//! - [`LiquidToggle`] — controlled switch (`checked` + `on_change`) with
+//!   area-preserving directional stretch (`scaleY = 1 / scaleX`) and hover swell,
+//!   requiring no SVG goo filter (reconstructed variant).
 
 use std::cell::Cell;
 use std::cell::RefCell;
@@ -25,9 +31,9 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
-// ---------- 共享: spring 与 rAF ----------
+// ---------- Shared: spring & rAF ----------
 
-/// 读一次的偏好, 不是实时输入 — 与 Bencho 的 wheel/pill nav 同款。
+/// Sampled once at mount (not live-tracked), matching Bencho's wheel/pill nav.
 fn stillness() -> bool {
     web_sys::window()
         .and_then(|window| window.match_media("(prefers-reduced-motion: reduce)").ok())
@@ -43,26 +49,27 @@ fn performance_now() -> f64 {
         .unwrap_or_default()
 }
 
-/* ── 一只 spring, 供一切会安定的东西 ─────────────────────────
-   数学在这只 bench 上被手工誊过两次 (湿度轮、亮度列), 五份就是
-   政策问题, 所以抽出来。帧数而非毫秒: `dt` 以 1/60 秒计, 阻尼用
-   `d` 的 `dt` 次幂而非相乘 — 掉一帧和掉两帧衰减同样的能量, 这是
-   忙页面上最难看见的那类 bug。值安定后循环自停车。 */
-/* 0..100 拆成 spring 真正用的两个数: 50 是原版 Humidity/Brightness
-   的调音点。两端都可用: 0 = 慢重仍到达, 100 = 快且可见过冲。 */
-/// 返回 (stiffness: 被拉向目标多硬, decay: 每帧速度存活多少)。
+// Shared spring parameterization for all settling animations.
+// Time is normalized to 60 Hz frames (`frame = dt * 60.0`) and velocity decays
+// via `d.powf(frame)` rather than linear multiplication, preserving energy decay
+// across dropped frames. Loops stop automatically once settled.
+//
+// `tune` in 0..=100 maps to `(stiffness, decay)`: 50 matches the original
+// Humidity/Brightness feel; 0 is heavy and critically damped, 100 is snappy
+// with visible overshoot.
+/// Returns `(stiffness, per_frame_decay)`.
 const fn spring_of(tune: f64) -> (f64, f64) {
     (0.08 + (tune / 100.0) * 0.16, 0.62 + (tune / 100.0) * 0.2)
 }
 
-/// 计数器手感 (Bencho 默认): bounce=45 / stagger=45ms / blur=50。
+/// Default counter tuning (Bencho defaults): bounce=45, stagger=45ms, blur=50.
 const COUNTER_BOUNCE: f64 = 45.0;
 const COUNTER_STAGGER_MS: f64 = 45.0;
 const COUNTER_BLUR: f64 = 50.0;
 
-/// 组件级 rAF 循环。`drive` 投递步进函数, 返回 false 自停车; 已在跑时只
-/// 替换步进函数 (下一帧生效), 防双循环。`stop` 丢闭包停车, 同时斩断
-/// Loop→Closure→Loop 的 Rc 环 (组件销毁时调用)。
+/// Component-scoped `requestAnimationFrame` driver. `drive` installs a step
+/// closure that returns `false` to halt the loop; if already running, the
+/// replacement is staged for the next frame so two loops never overlap.
 struct FrameLoop {
     inner: Rc<LoopInner>,
 }
@@ -71,9 +78,9 @@ struct LoopInner {
     running: Cell<bool>,
     last_now: Cell<Option<f64>>,
     step: RefCell<Option<Box<dyn FnMut(f64) -> bool>>>,
-    /* drive 的挂起替换: 帧回调持有 step 借锁期间, 事件回调里的 drive
-       (bump/拖动) 若直接 borrow_mut 会 RefCell 已借 panic → 整个 wasm 崩。
-       所以 drive 只写 pending + 置换标志, 帧回调开头先落锁再跑步进。 */
+    // Deferred step replacement: event handlers (bump/drag) can call `drive`
+    // re-entrantly while the rAF callback holds a mutable borrow on `step`.
+    // Staging into `pending` + `swap` avoids a `RefCell` already-borrowed panic.
     pending: RefCell<Option<Box<dyn FnMut(f64) -> bool>>>,
     swap: Cell<bool>,
     slot: RefCell<Option<Closure<dyn FnMut(f64)>>>,
@@ -103,14 +110,15 @@ impl FrameLoop {
         self.inner.last_now.set(None);
         let inner = Rc::clone(&self.inner);
         let closure = Closure::new(move |now: f64| {
-            /* rAF 回调入参 now 是 DOMHighResTimeStamp (ms), 必须换算成帧间隔 dt (s),
-               并夹在 [1ms, 50ms] 防切后台回来 dt 爆炸或同时间戳为 0。 */
+            // rAF passes `now` as DOMHighResTimeStamp (ms). Convert to seconds
+            // and clamp to [1ms, 50ms] to guard against background-tab resume
+            // spikes and duplicate timestamps.
             let dt = match inner.last_now.get() {
                 Some(prev) => ((now - prev) / 1000.0).clamp(0.001, 0.05),
                 None => 1.0 / 60.0,
             };
             inner.last_now.set(Some(now));
-            /* 先落挂起的替换 — 见 LoopInner.pending 注释 */
+            // Commit any staged step replacement before borrowing `step`.
             if inner.swap.get() {
                 inner.swap.set(false);
                 if let Some(next) = inner.pending.borrow_mut().take() {
@@ -146,15 +154,16 @@ impl FrameLoop {
 
 // ---------- RollingCounter ----------
 
-/// 列定义: 目标 = `value / divisor` (累计计数), 显示 `计 % base` 位的数字。
-/// 十进制列 base=10; 配速秒十位 base=6 (0..5 循环), 分钟十位 base=7 (0..6)。
+/// Column specification: cumulative target is `value / divisor`; displayed digit
+/// is `count % base`. Standard decimal columns use `base = 10`; pace tens-of-
+/// seconds uses `base = 6` (`0..5`) and tens-of-minutes uses `base = 7` (`0..6`).
 #[derive(Clone, Copy)]
 pub struct ColSpec {
     pub divisor: u64,
     pub base: u64,
 }
 
-/// 整数 `places` 位 (最高位在前)。
+/// Builds `places` decimal integer columns (most-significant digit first).
 pub fn int_cols(places: usize) -> Vec<ColSpec> {
     (0..places)
         .rev()
@@ -165,8 +174,9 @@ pub fn int_cols(places: usize) -> Vec<ColSpec> {
         .collect()
 }
 
-/// 一位小数 (内部计数 = 十分之一单位): `int_places` 位整数 + 末位十分位。
-/// 整数列 divisor = 10^(p+1) — 内部计数带 ×10 偏移 (v=10 ⇒ "1.0")。
+/// Builds one-decimal-place columns (internal unit = tenths): `int_places`
+/// integer digits plus a trailing tenths column. Integer divisors are shifted
+/// by x10 (`value = 10` formats as `"1.0"`).
 pub fn decimal_cols(int_places: usize) -> Vec<ColSpec> {
     let mut cols: Vec<ColSpec> = (0..int_places)
         .rev()
@@ -182,9 +192,10 @@ pub fn decimal_cols(int_places: usize) -> Vec<ColSpec> {
     cols
 }
 
-/// 配速 m:ss (值 = 秒/公里): 分十 (0..6) / 分个 / 秒十 (0..5) / 秒个。
-/// 秒十位 60 秒一循环所以是六进制列 — 累计计数语义下 4:59→5:00 仍是
-/// "各列各再进一步", 永远不会有一条带倒退穿过八个数字去归零。
+/// Builds `m:ss` pace columns (internal unit = seconds/km): tens-of-minutes
+/// (`0..6`), ones-of-minutes, tens-of-seconds (`0..5`), ones-of-seconds.
+/// Base-6 tens-of-seconds preserves monotonic odometer carry (`4:59` -> `5:00`
+/// advances each strip forward by 1 instead of rewinding backwards).
 pub fn pace_cols() -> Vec<ColSpec> {
     vec![
         ColSpec {
@@ -206,8 +217,9 @@ pub fn pace_cols() -> Vec<ColSpec> {
     ]
 }
 
-/// 按列规格格式化 (aria 读数): 例 270 秒 + [`pace_cols`] + ":" → "04:30",
-/// 10 + [`decimal_cols(2)`] + "." → "1.0", 30 + [`int_cols(3)`] → "30"。
+/// Formats `value` for ARIA readouts using column specs: e.g. `270` + [`pace_cols`]
+/// + `":"` -> `"04:30"`, `10` + [`decimal_cols(2)`] + `"."` -> `"1.0"`,
+/// `30` + [`int_cols(3)`] -> `"30"`.
 pub fn format_units(value: u64, cols: &[ColSpec], sep: &str, sep_at: usize) -> String {
     let mut out = String::new();
     let keep_leading_zeros = sep == ":";
@@ -234,39 +246,33 @@ pub fn format_units(value: u64, cols: &[ColSpec], sep: &str, sep_at: usize) -> S
     out
 }
 
-/* ══ Rolling counter ══════════════════════════════════════
-   一条减号—数字—加号。每位数字是一条 0..9 的带子隔着窗看,
-   数字变化时带子像里程计一样滚到新数字。
-
-   ── 每列计数, 不是显示 ────────────────────────────────
-   一列的目标不是它的数字而是值里含多少整十整百: 1284 的个位
-   列目标 1284, 十位 128, 百位 12。所以 9→10 是个位列向前再进
-   一步 (9→0) 同时十位前进一步 — 不会有一条带子倒退穿过八个
-   数字去归零。带子是 0..9 再补一个 0, 位置取模十。
-
-   ── 每列一只 spring, 依次出发 ─────────────────────────
-   变化先到个位, 左边各列晚一点 (Stagger) — 进位读起来像进位,
-   沿数字向上传递, 而不是整行同时跳。
-
-   ── 三种改法 ─────────────────────────────────────────
-   按按钮走一步; 按住则重复, 越按越快步子越大。或直接抓着数字
-   竖拖, 每几像素一步; 松手时还在动就保持滚动并慢慢耗尽。 */
+// RollingCounter: decrement-readout-increment control with odometer digit strips.
+//
+// Cumulative column targets: each column tracks `value / divisor` rather than
+// the isolated digit (e.g. 1284 -> ones=1284, tens=128, hundreds=12). On 9->10,
+// both columns advance +1 through a trailing duplicate '0' cell, avoiding any
+// reverse rewind across intermediate digits.
+//
+// Per-column staggered springs: changes reach the least-significant column
+// first and propagate leftward by `COUNTER_STAGGER_MS`, making carries read
+// naturally. Supports single-click stepping, press-and-hold acceleration, and
+// vertical pointer drag with momentum fling.
 #[component]
 pub fn RollingCounter(
-    /// 受控值 (内部计数单位: 配速=秒, 一位小数=十分之一, 整数=自身)。
+    /// Controlled value in internal units (pace=s/km, decimal=tenths, int=raw).
     value: RwSignal<u64>,
     min: u64,
     max: u64,
     cols: Vec<ColSpec>,
-    /// 列间分隔符, 插在第 `sep_at` 列前 ("" = 无分隔)。
+    /// Separator inserted before column `sep_at` (`""` disables separator).
     #[prop(default = "")] sep: &'static str,
     #[prop(default = 0)] sep_at: usize,
-    /// 一次点击的步进 (内部单位); 按住 1.5s 后换 `hold_step`。
+    /// Single-click increment in internal units; switches to `hold_step` after 1.5s hold.
     #[prop(default = 1)] step: u64,
     #[prop(default = 10)] hold_step: u64,
-    /// 数字窗高 (px): 配速 32 / 参数行 24 (Bencho 原值 46 → ×0.70 / ×0.52)。
+    /// Digit viewport height in px (pace=32, param=24; scaled from Bencho's 46px by 0.70 / 0.52).
     #[prop(default = 24)] cell: u32,
-    /// 数字字号 (px)。
+    /// Digit font size in px.
     #[prop(default = 15)] font: u32,
     #[prop(default = "")] testid: &'static str,
     #[prop(default = "Count. Drag up or down to change it.")]
@@ -280,7 +286,8 @@ pub fn RollingCounter(
     let strips = Rc::new(strips);
     let num_ref = NodeRef::<Div>::new();
 
-    /* 列 spring 状态: due/next 是错峰队列, pos/vel 是弹簧内部量。 */
+    // Per-column spring state: `pos`/`vel`/`target` drive physics; `due`/`next`
+    // hold pending staggered target timestamps and values.
     struct ColState {
         pos: f64,
         vel: f64,
@@ -304,7 +311,8 @@ pub fn RollingCounter(
             .collect(),
     ));
 
-    /* ── 绘制: transform + 运动模糊直写 style, 不经响应式 ── */
+    // Imperative DOM paint: mutates `transform` and motion-blur `filter`
+    // directly on strip nodes, bypassing Leptos reactive signal overhead.
     let paint: Rc<dyn Fn()> = Rc::new({
         let state = Rc::clone(&state);
         let strips = Rc::clone(&strips);
@@ -331,11 +339,13 @@ pub fn RollingCounter(
     });
 
     let loop_ = Rc::new(FrameLoop::new());
-    /* 甩手惯性用独立循环: fling 每帧调 steps → bump → 驱动 spring loop_,
-       若共用同一只 FrameLoop 会被 bump 的 spring 步进顶掉。 */
+    // Separate rAF loop for fling deceleration: each fling tick invokes
+    // `steps` -> `bump` -> `loop_.drive(...)`; sharing one FrameLoop would
+    // clobber the fling stepper on the first bump.
     let fling_loop = Rc::new(FrameLoop::new());
 
-    /* ── bump: 唯一改数入口。due/next 错峰排队, still 时直达 ── */
+    // Single value-mutation funnel: enqueues staggered targets (or snaps when
+    // reduced motion is active) and updates the external `value` signal.
     let bump: Rc<dyn Fn(i64)> = {
         let val = Rc::clone(&val);
         let state = Rc::clone(&state);
@@ -362,7 +372,7 @@ pub fn RollingCounter(
                         col.due.clear();
                         col.next.clear();
                     } else {
-                        /* 各列自个位向左错峰出发 — 进位读起来像进位 */
+                        // Stagger columns right-to-left so carries ripple upward.
                         let rank_from_right = cols_len - 1 - p;
                         col.due
                             .push(now_ms + rank_from_right as f64 * COUNTER_STAGGER_MS);
@@ -378,14 +388,14 @@ pub fn RollingCounter(
                 let paint_inner = Rc::clone(&paint);
                 loop_.drive(move |dt| {
                     let (k, d) = spring_of(COUNTER_BOUNCE);
-                    /* 帧化: dt 以 1/60s 计, 阻尼取幂 — 掉帧等价 */
+                    // Normalize dt to 60 Hz frames; exponential damping is frame-drop invariant.
                     let frame = dt * 60.0;
                     let now_ms = performance_now();
                     let mut busy = false;
                     {
                         let mut cols_state = state.borrow_mut();
                         for (p, col) in cols_state.iter_mut().enumerate() {
-                            /* 等到轮次的错峰目标 */
+                            // Drain staggered targets whose activation timestamp has elapsed.
                             while col.due.first().is_some_and(|due| *due <= now_ms) {
                                 col.due.remove(0);
                                 col.target = col.next.remove(0);
@@ -393,8 +403,9 @@ pub fn RollingCounter(
                             if !col.due.is_empty() {
                                 busy = true;
                             }
-                            /* 离家太远的列先整 base 跳大半程 — 观感相同, 一甩
-                               不会让个位空转一秒钟 (配速秒十位 base=6 保持同相位) */
+                            // Fast-forward distant columns by whole multiples of `base` so
+                            // large jumps don't spin the ones strip endlessly while keeping
+                            // strip phase aligned (including base-6 pace columns).
                             let gap = col.target - col.pos;
                             if gap.abs() > 24.0 {
                                 let base = cols_inner[p].base as f64;
@@ -419,8 +430,9 @@ pub fn RollingCounter(
         })
     };
 
-    /* 外部 set → 动画过去 (初值来自会话 settings 时也走这里)。
-       bump 内部先更新 val 再 set(value), 因此内部改动到此处 target==val 直接跳过。 */
+    // Sync external signal writes (including initial session hydration) through
+    // `bump`. Internal `bump` updates `val` before `value.set`, so self-triggered
+    // runs observe `target == cur` and short-circuit.
     {
         let bump = Rc::clone(&bump);
         let val = Rc::clone(&val);
@@ -433,8 +445,9 @@ pub fn RollingCounter(
         });
     }
 
-    /* ── 按住重复: 世代号作废制 — release 只 +1 世代, 已排定的
-       回调醒来发现世代不符即静默退出, 无需持有定时器句柄 ── */
+    // Generation-stamped press-and-hold repeat: `release` bumps `hold_gen`,
+    // causing any pending timer callback with a stale epoch to no-op cleanly
+    // without tracking JS timer IDs.
     let hold_gen = Rc::new(Cell::new(0_u64));
     let hold_since = Rc::new(Cell::new(0.0_f64));
     let release: Rc<dyn Fn()> = {
@@ -442,8 +455,8 @@ pub fn RollingCounter(
         Rc::new(move || hold_gen.set(hold_gen.get() + 1))
     };
 
-    /* 重复调度: 每次都新的一次性闭包, 首延 380ms, 之后 90→55ms 加速,
-       1.5s 后步子从 1 换 hold_step — 与原版语义一致。 */
+    // Chained one-shot timers: 380ms initial delay, 90ms repeat accelerating to
+    // 55ms after 900ms, switching from unit step to `hold_step` after 1.5s.
     fn schedule_repeat(
         dir: i64,
         epoch: u64,
@@ -459,10 +472,10 @@ pub fn RollingCounter(
         let hs = Rc::clone(&hold_since);
         let cb = Closure::once_into_js(move || {
             if hg.get() != epoch {
-                return; // 已松手 — 世代作废
+                return; // Released — stale generation.
             }
             let held = performance_now() - hs.get();
-            /* 个位先行, 一秒半后换大步 */
+            // Step by 1 initially, then jump to `hold_step` past 1.5s.
             let magnitude = if held > 1500.0 { hold_step.max(1) } else { 1 };
             bump2(dir * magnitude as i64);
             let next_delay = if held > 900.0 { 55 } else { 90 };
@@ -497,7 +510,7 @@ pub fn RollingCounter(
         }
     });
 
-    /* 竖拖: 每几像素一步; 松手带惯性, 0.94/帧衰减直到慢于阈值。 */
+    // Vertical drag: 1 step per DRAG_PX_PER_STEP; release coasts with 0.94/frame decay.
     struct Drag {
         y: f64,
         acc: f64,
@@ -546,12 +559,12 @@ pub fn RollingCounter(
             let mut slot = drag.borrow_mut();
             let Some(g) = slot.as_mut() else { return };
             let now = performance_now();
-            /* 向上为加 */
+            // Dragging upward increments the counter.
             let dy = g.y - f64::from(ev.client_y());
             g.y = f64::from(ev.client_y());
             let dt = (now - g.t).max(1.0);
             g.t = now;
-            /* 平滑: 一帧抖动伪造不出甩动 */
+            // EMA-smooth velocity so single-frame pointer jitter cannot trigger a fling.
             g.v = g.v * 0.6 + (dy / dt) * 0.4;
             g.acc = steps(g.acc + dy);
         }
@@ -570,7 +583,7 @@ pub fn RollingCounter(
             if still {
                 return;
             }
-            /* 松手前已停的手什么都没抛 */
+            // Suppress fling if the pointer paused for >90ms before release.
             let mut v = if performance_now() - g.t > 90.0 {
                 0.0
             } else {
@@ -598,7 +611,7 @@ pub fn RollingCounter(
         }
     };
 
-    /* 键盘: spinbutton 语义, 上下箭头 ±step。 */
+    // Keyboard spinbutton semantics: ArrowUp/ArrowDown adjust by +-step.
     let on_key = {
         let bump = Rc::clone(&bump);
         move |ev: leptos::ev::KeyboardEvent| {
@@ -612,8 +625,9 @@ pub fn RollingCounter(
         }
     };
 
-    /* 首绘 — 推一帧执行: Effect 同步跑时 view 还没挂载, NodeRef 未连接,
-       直接 paint 会空转, 里程计停在全 0。 */
+    // Defer initial paint by one rAF: Effects run synchronously before DOM mount,
+    // so NodeRefs are unbound until the next frame and an immediate paint would
+    // leave every strip stuck at 0.
     {
         let paint = paint.clone();
         Effect::new(move |_| {
@@ -630,8 +644,8 @@ pub fn RollingCounter(
     let view_cols_for_aria = (*cols).clone();
     let view_strips_owned = (*strips).clone();
     let view_value = value;
-    /* 列是静态 JSX (React 原版同款): 值变化只更新 data-on 类, 不重建 DOM —
-       否则 strip 的 transform 每次被抹掉, 里程计永远停在带首。 */
+    // Static column DOM: value updates toggle `class:lit` without recreating
+    // strip elements, preserving imperatively written `translateY` transforms.
     let cols_view = {
         let view_value = view_value.clone();
         view_cols_owned
@@ -704,7 +718,7 @@ pub fn RollingCounter(
                     }
                 }}
             >
-                {/* Minus (无 npm/lucide — 内联 SVG, lucide minus 同形) */}
+                {/* Inline minus icon (matches Lucide minus without JS deps). */}
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
                     stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
                     <path d="M5 12h14" />
@@ -755,34 +769,28 @@ pub fn RollingCounter(
 
 // ---------- Wake slider ----------
 
-const WAKE_BAR_H: f64 = 14.0; // Bencho H=20 → ×0.70
+const WAKE_BAR_H: f64 = 14.0; // Bencho H=20 -> x0.70
 const WAKE_GAP: f64 = 4.0;
 const WAKE_BAR_W: f64 = 3.0;
 
-/* ══ Wake slider ══════════════════════════════════════════
-   没有拇指的滑条: 一排细条, 值之前是实色、之后是淡色, 读数在
-   旁边。沿条任意位置拖。慢拖条只是被点亮; 拖快了值扫过的每根
-   条都弹起, 越快越高, 然后回落 — 手留下的尾迹。
-
-   ── 每根条存一点能量 ─────────────────────────────────
-   值越过一根条时, 它从拖速里取能量。每帧所有能量同率衰减, 所
-   以越早被扫过的条落得越低: 最高的永远在手边, 身后一路衰减。
-   那道衰减本身就是尾迹; 什么都不必画。
-
-   ── 写, 而不是渲染 ───────────────────────────────────
-   高度每帧都变, 所以直接写每根条的 transform。值变化时才渲染 —
-   读数与颜色需要它 — 而循环只在还有条带着能量时运行。 */
+// WakeSlider: thumbless bar slider with a velocity-driven trailing wake.
+//
+// Each bar stores a scalar energy level that spikes when swept by the pointer
+// (scaled via a saturating curve on pointer speed) and decays exponentially
+// each frame. Bars swept earlier have decayed further, producing the wake
+// organically. `scaleY` transforms are written directly to DOM nodes on each
+// rAF tick while reactive signals only update lit state and numeric readout.
 #[component]
 pub fn WakeSlider(
-    /// 受控值 (真实单位, 如波动 %)。
+    /// Controlled value in domain units (e.g. speed variation %).
     value: RwSignal<u64>,
     min: u64,
     max: u64,
-    /// 轨道条数 (12..64)。
+    /// Number of vertical bars along the track (clamped to 12..=64).
     #[prop(default = 28)] bars: u32,
-    /// 尾迹高度 0..100。
+    /// Wake amplitude multiplier (0..=100).
     #[prop(default = 60)] wake: u32,
-    /// 读数单位后缀 (如 "%")。
+    /// Unit suffix rendered next to the numeric readout (e.g. "%").
     #[prop(default = "")] unit: &'static str,
     #[prop(default = "")] testid: &'static str,
     #[prop(default = "Value")]
@@ -801,7 +809,7 @@ pub fn WakeSlider(
         last_x: f64,
         last_t: f64,
         speed: f64,
-        at: f64, // 值的分数形式, 不让响应式碍事
+        at: f64, // Normalized 0..=1 position kept outside reactive tracking.
     }
     let initial_frac = if max > min {
         (value.get_untracked().clamp(min, max) - min) as f64 / (max - min) as f64
@@ -822,7 +830,7 @@ pub fn WakeSlider(
         move |energy: &[f32]| {
             for (i, e) in energy.iter().enumerate() {
                 if let Some(bar) = els[i].get() {
-                    /* 旋钮顶点处最高 2.6 倍 */
+                    // Peak bar height reaches 2.6x baseline at full wake energy.
                     let _ = std::ops::Deref::deref(&bar).style().set_property(
                         "transform",
                         &format!("scaleY({:.3})", 1.0 + f64::from(*e) * 1.6),
@@ -832,7 +840,7 @@ pub fn WakeSlider(
         }
     };
 
-    /* ── 移到分数位置, 扫过的条带进尾迹 ── */
+    // Advance to normalized position `f`, injecting wake energy into swept bars.
     let to: Rc<dyn Fn(f64, f64)> = {
         let st = Rc::clone(&st);
         let value = value;
@@ -846,7 +854,7 @@ pub fn WakeSlider(
                 s.at = f;
                 let a = (from * (n - 1) as f64).round() as usize;
                 let b = (f * (n - 1) as f64).round() as usize;
-                /* 力度: 拖速 (px/s) 过饱和曲线, 再乘旋钮 */
+                // Saturating velocity-to-energy curve (px/s), scaled by `wake`.
                 let push = (1.0 - (-speed / 900.0).exp()) * (f64::from(wake) / 60.0);
                 let (lo, hi) = (a.min(b), a.max(b));
                 for (i, energy) in s.energy.iter_mut().enumerate() {
@@ -928,7 +936,7 @@ pub fn WakeSlider(
                 }
                 let now = performance_now();
                 let dt = ((now - s.last_t) / 1000.0).max(0.008);
-                /* px/s; 平滑让一帧抖动伪造不出甩动 */
+                // EMA-smooth speed (px/s) so single-frame pointer jitter does not spike wake.
                 let v = (f64::from(ev.client_x()) - s.last_x).abs() / dt;
                 s.speed = s.speed * 0.5 + v * 0.5;
                 s.last_x = f64::from(ev.client_x());
@@ -966,14 +974,14 @@ pub fn WakeSlider(
             } else {
                 0.0
             };
-            /* 按键是一次小而快的步: 留一点尾迹 (原版 600 px/s) */
+            // Keyboard steps inject a modest synthetic velocity (600 px/s) for subtle wake feedback.
             to(f, 600.0);
         }
     };
 
-    /* 循环闭包泄漏到页面生命周期 (与 init_map_when_ready 的 map 回调同款):
-       on_cleanup 要求 Send, 而 web_sys 闭包不是; 自停车后 slot 空置,
-       每次组件重建只余 ~百字节的 Rc 环, 可接受。 */
+    // FrameLoop closure lives for the page lifetime: Leptos `on_cleanup` requires
+    // `Send`, which `wasm_bindgen::Closure` is not. Once settled the loop halts
+    // cleanly, leaving only a small idle `Rc` ring (~100 B per remount).
 
     let bars_view = (0..n)
         .map(|i| {
@@ -1028,34 +1036,35 @@ pub fn WakeSlider(
 
 // ---------- Liquid toggle ----------
 
-/* ══ 液滴开关 (RECONSTRUCTED 版, 无 goo) ════════════════════
-   单一液滴: 拉伸沿运动方向、垂直方向变薄, 面积守恒 — 弹性在运
-   动物体的形状里, 身后什么都不留。hover 鼓起写进同一个
-   transform (CSS `scale` 属性先于 transform 应用, 会挤坐标系让
-   液滴漂移 — 原版注释的教训)。
-   尺寸: 92×46 → 52×26 (thumb 36→18, pad 5→4), 缩放比 ≈ 0.565。 */
+// LiquidToggle (reconstructed variant, no SVG goo filter):
+// Single droplet that elongates along travel direction while thinning
+// perpendicularly (`scaleY = 1 / scaleX`) to conserve area. Hover swell is
+// composed into the same `transform` because CSS `scale` applies prior to
+// `transform` and would shift the coordinate frame.
+// Geometry scaled from 92x46 -> 52x26 (thumb 36->18, pad 5->4; ratio ~0.565).
 const LIQ_TRACK: f64 = 52.0;
 const LIQ_THUMB: f64 = 18.0;
-const LIQ_PAD: f64 = (LIQ_TRACK / 2.0 - LIQ_THUMB) / 2.0; // 4 — 两端与上下同一道空隙
+const LIQ_PAD: f64 = (LIQ_TRACK / 2.0 - LIQ_THUMB) / 2.0; // 4px uniform inset on all sides.
 const LIQ_SHUT_X: f64 = LIQ_PAD;
 const LIQ_OPEN_X: f64 = LIQ_TRACK - LIQ_THUMB - LIQ_PAD;
 const LIQ_MID_X: f64 = (LIQ_SHUT_X + LIQ_OPEN_X) / 2.0;
-/* 拉伸调音: 原 600 (56px 行程, 峰速 ~150px/s → 峰值 1.09@stretch36);
-   26px 行程手动拖速常见 200..800 px/s, 除数 700 同观感, 上限 0.4。 */
+// Stretch tuning: divisor 700 matches the original 600 on 56px travel for 26px
+// manual drag speeds (200..800 px/s), capped at 0.4.
 const LIQ_STRETCH_DIV: f64 = 700.0;
 const LIQ_STRETCH_CAP: f64 = 0.4;
-/* settle spring: 原 framer 170/21.5/mass .9 (zeta≈0.87, 到位带一点让,
-   无硬停)。映射到帧化 spring: k=0.10 / d=0.78。 */
+// Settle spring mapped from framer-motion (stiffness=170, damping=21.5, mass=0.9,
+// zeta~0.87) to 60 Hz frame-normalized parameters.
 const LIQ_K: f64 = 0.10;
 const LIQ_D: f64 = 0.78;
 
-/// 受控液滴开关: 状态归父级 (`checked`/`on_change`), 组件只管手感。
-/// 拖动中过中线即翻转 (轨道在指下作答), 未位移的按压是点击翻转;
-/// 键盘空格/回车等同点击。`prefers-reduced-motion` 时瞬移不弹。
+/// Controlled liquid toggle: parent owns state via `checked`/`on_change`; this
+/// component manages pointer physics only. Crossing track midpoint flips
+/// immediately during drag; zero-displacement press acts as click; Space/Enter
+/// toggle via keyboard. Snaps without spring under `prefers-reduced-motion`.
 #[component]
 pub fn LiquidToggle(
     checked: Signal<bool>,
-    /// 翻转回调 (点击/拖过中线/键盘)。
+    /// Invoked on click, midpoint drag crossing, or keyboard activation.
     on_change: impl Fn(bool) + Copy + 'static,
     #[prop(default = "")] testid: &'static str,
     #[prop(default = "Toggle")]
@@ -1075,10 +1084,10 @@ pub fn LiquidToggle(
     let hot = RwSignal::new(false);
     let loop_ = Rc::new(FrameLoop::new());
 
-    /* (pointer id, 抓取偏移, 是否位移过) */
+    // Active drag state: `(pointer_id, grab_offset, moved)`.
     let grip: Rc<RefCell<Option<(i32, Option<f64>, bool)>>> = Rc::new(RefCell::new(None));
 
-    /* ── 涂抹: 一个 transform 同时承载位置/拉伸/鼓起 ── */
+    // Compose translation, velocity stretch, and hover swell into one transform.
     let paint = {
         let thumb_ref = thumb_ref.clone();
         let x = Rc::clone(&x);
@@ -1086,7 +1095,7 @@ pub fn LiquidToggle(
         let swell = Rc::clone(&swell);
         move || {
             let Some(el) = thumb_ref.get() else { return };
-            /* 面积守恒: scaleY = 1/scaleX (鼓起作为乘子在外) */
+            // Conserve droplet area (`scaleX * scaleY = swell^2`).
             let stretch = 1.0
                 + (vel.get().abs() / LIQ_STRETCH_DIV).min(LIQ_STRETCH_CAP) * (36.0 / 100.0);
             let s = swell.get();
@@ -1102,7 +1111,7 @@ pub fn LiquidToggle(
         }
     };
 
-    /* ── settle: 位置听 `checked` 的, 但只在没被手指持有的时候 ── */
+    // Settle loop: tracks `checked` whenever the pointer does not hold the thumb.
     {
         let x = Rc::clone(&x);
         let vel = Rc::clone(&vel);
@@ -1115,7 +1124,7 @@ pub fn LiquidToggle(
                 x.set(if on { LIQ_OPEN_X } else { LIQ_SHUT_X });
                 vel.set(0.0);
                 swell.set(if hot.get_untracked() && on { 1.035 } else { 1.0 });
-                /* 首绘推一帧 — 同 counter, Effect 同步跑时 DOM 未挂 */
+                // Defer initial paint by 1 rAF so NodeRefs are bound after DOM mount.
                 if let Some(window) = web_sys::window() {
                     let paint = paint.clone();
                     let cb = Closure::once_into_js(move || paint());
@@ -1134,7 +1143,7 @@ pub fn LiquidToggle(
                 let swell_target = if hot.get_untracked() && on_now { 1.035 } else { 1.0 };
                 let frame = (dt * 60.0).clamp(0.2, 2.5);
                 if !held.get_untracked() {
-                    /* 位置弹簧追 checked; held 时弹簧让位, 手指拥有拇指 */
+                    // Spring pursues `checked`; yields immediately while held by pointer.
                     let mut v = vel2.get();
                     let mut px = x2.get();
                     v += (target - px) * LIQ_K * frame;
@@ -1159,7 +1168,7 @@ pub fn LiquidToggle(
         });
     }
 
-    /* 拖动坐标 → 轨道本地 x (组件被缩放时的补偿, 同原版 local()) */
+    // Map client X into rail-local coordinates, compensating for any ancestor CSS scale.
     let local_x = {
         let rail_ref = rail_ref.clone();
         move |client_x: f64| -> f64 {
@@ -1179,8 +1188,8 @@ pub fn LiquidToggle(
         let rail_ref = rail_ref.clone();
         let held = held;
         move |ev: PointerEvent| {
-            /* 偏移在第一次 MOVE 才取 — 按下即取会让非拇指按压"瞬移"
-               整个行程 (原版注释: 测得两帧间 46px)。 */
+            // Defer grab offset capture until first pointermove so pressing off-thumb
+            // never teleports the droplet across the rail.
             *grip.borrow_mut() = Some((ev.pointer_id(), None, false));
             held.set(true);
             if let Some(el) = rail_ref.get() {
@@ -1205,18 +1214,17 @@ pub fn LiquidToggle(
                 }
                 let at = local_x(f64::from(ev.client_x()));
                 if grab.is_none() {
-                    /* 偏移取自液滴当前所在 — 第一个 move 因此位移为零,
-                       拖动永远从液滴实际位置出发 */
+                    // Anchor grab offset to current droplet x so the first move has zero jump.
                     *grab = Some(at - x.get());
                 }
                 let next = (at - grab.unwrap_or(0.0)).clamp(LIQ_SHUT_X, LIQ_OPEN_X);
                 if (next - x.get()).abs() > 0.4 {
                     *moved = true;
                 }
-                /* 速度取真实位移 (写 x 之前的差), 供拉伸用 */
+                // Record per-event delta before mutating `x` to feed directional stretch.
                 vel.set(next - x.get());
                 x.set(next);
-                /* 过中线即翻转, 不等松手 — 轨道在指下作答 */
+                // Flip live as soon as the droplet crosses the midpoint.
                 let past = next > LIQ_MID_X;
                 past != checked.get_untracked()
             };
@@ -1225,7 +1233,8 @@ pub fn LiquidToggle(
             }
         }
     };
-    /* 区分直接点按开关 (pointerup 已处理) 与点击外层 <label> 触发的合成 click */
+    // Suppress duplicate synthetic `click` events after direct `pointerup`,
+    // while still honoring clicks forwarded from an enclosing `<label>`.
     let pointer_handled = Rc::new(Cell::new(false));
     let on_up = {
         let grip = Rc::clone(&grip);
@@ -1241,7 +1250,7 @@ pub fn LiquidToggle(
             }
             let Some((_, _, moved)) = g else { return };
             pointer_handled.set(true);
-            /* 没有位移的按压是 CLICK — 开关必须仍是开关 */
+            // Zero-displacement press toggles like a standard click.
             if !moved {
                 on_change(!checked.get_untracked());
             }
@@ -1271,9 +1280,9 @@ pub fn LiquidToggle(
         }
     };
 
-    /* 循环闭包泄漏到页面生命周期 (与 init_map_when_ready 的 map 回调同款):
-       on_cleanup 要求 Send, 而 web_sys 闭包不是; 自停车后 slot 空置,
-       每次组件重建只余 ~百字节的 Rc 环, 可接受。 */
+    // FrameLoop closure lives for the page lifetime: Leptos `on_cleanup` requires
+    // `Send`, which `wasm_bindgen::Closure` is not. Once settled the loop halts
+    // cleanly, leaving only a small idle `Rc` ring (~100 B per remount).
 
     view! {
         <div class="liq-well">
@@ -1304,7 +1313,7 @@ pub fn LiquidToggle(
 }
 
 
-/// 单根尾迹条 — 独立组件形态, 让 class:lit 闭包的 Send/Sync 边界显式化。
+/// Single wake bar — separate component to give `class:lit` an explicit `Send + Sync` boundary.
 #[component]
 fn WakeBar(bar_ref: NodeRef<Span>, lit: impl Fn() -> bool + Send + Sync + 'static) -> impl IntoView {
     view! { <span class="wks-bar" node_ref=bar_ref class:lit=lit /> }

@@ -1,5 +1,5 @@
-//! channel 单元测试: help 头特判 / appops 解析 / 数字格式化 / AndroidOptions 校验。
-//! 两通道的 adb 命令序列由 `tests/` 集成测试配合 jr-adb 假脚本覆盖。
+//! Unit tests for `channel`: help-header quirk handling, appops parsing, number formatting,
+//! and `AndroidOptions` validation. End-to-end ADB argv sequences are covered in `tests/argv_lock.rs`.
 
 use serde_json::json;
 
@@ -20,7 +20,7 @@ fn help_header_matches_python_regex_semantics() {
 
 #[test]
 fn mock_mode_parsing() {
-    // android.py appops get 输出样例
+    // Sample `appops get` outputs across Android ROMs.
     assert_eq!(
         parse_mock_mode("    MOCK_LOCATION: allow\n    android:mock_location: allow").as_deref(),
         Some("allow")
@@ -73,15 +73,14 @@ fn android_options_parse_defaults_and_bounds() {
     let e = AndroidOptions::parse(Some(&json!({"network_interval": 61.0}))).unwrap_err();
     assert_eq!(e.to_string(), "network_interval must be between 0.1 and 60");
 
-    // 非对象
+    // Non-object JSON
     let e = AndroidOptions::parse(Some(&json!([1, 2]))).unwrap_err();
     assert_eq!(e.to_string(), "Invalid Android test options");
 }
 
 #[tokio::test]
 async fn settings_channel_writes_exact_jrpos_format() {
-    // 用假 adb 脚本验证 settings 通道的 put jrpos 参数字节
-    // (jr-adb::Adb::from_path 由 Wave 1 ② 提供)
+    // Verify settings-channel `put jrpos` succeeds against a fake ADB script.
     let script = std::env::temp_dir().join(format!("jr-eng-chan-{}.sh", std::process::id()));
     std::fs::write(
         &script,
@@ -102,5 +101,5 @@ async fn settings_channel_writes_exact_jrpos_format() {
         .await
         .expect("set");
     let _ = std::fs::remove_file(&script);
-    // jrpos 的字节级格式由 jr-adb 集成测试断言; 这里确认不报错即可
+    // Byte-level `jrpos` argv assertions live in `tests/argv_lock.rs`; this test checks the happy path.
 }

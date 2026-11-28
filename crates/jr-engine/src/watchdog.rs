@@ -1,17 +1,18 @@
-//! 看门狗 — 注入失败 (error 态) 自动重连并续跑 (D8 方案 A, pitfalls #9/#R3 兜底)。
+//! Per-session recovery watchdog: automatically reconnects and resumes playback after [`State::Error`].
 //!
-//! 每会话一个任务: 订阅状态流; 进入 error → 退避后用**连接时记录的 target/options**
-//! 重发 Connect (actor 的 connect 幂等语义: 无设备才建连), 成功且此前在播放则补 Start。
-//! 预算耗尽后停手, 等外部干预 (人工重连成功会重置预算)。
+//! Subscribes to a session's status stream. On entering [`State::Error`], backs off and replays
+//! `Command::Connect` with the original `target`/`options` (idempotent when already connected),
+//! then issues `Command::Start` if playback was active. Stops retrying once the retry budget is
+//! exhausted until external recovery leaves [`State::Error`] and resets the budget.
 
 use std::time::Duration;
 
 use crate::{AndroidOptions, Command, Handle, State, Target};
 
-/// 每会话看门狗配置。
+/// Per-session watchdog retry configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct WatchdogPolicy {
-    /// 单个 error 段落内的最大自动重连尝试次数。
+    /// Maximum automatic reconnect attempts per contiguous error episode.
     pub retries: u32,
 }
 
@@ -22,7 +23,7 @@ impl Default for WatchdogPolicy {
 }
 
 impl WatchdogPolicy {
-    /// 第 n 次尝试 (1-based) 前的退避秒数。
+    /// Backoff delay in seconds before the `attempt`-th retry (1-based).
     #[must_use]
     pub fn delay_secs(&self, attempt: u32) -> u64 {
         match attempt {
@@ -33,10 +34,10 @@ impl WatchdogPolicy {
     }
 }
 
-/// 启动会话看门狗。
+/// Spawns the recovery watchdog task for a session.
 ///
 /// # Panics
-/// 必须在 tokio runtime 上下文中调用。
+/// Must be called within a Tokio runtime context.
 #[must_use]
 pub fn spawn(
     key: String,
@@ -51,14 +52,14 @@ pub fn spawn(
         let mut was_playing = false;
         loop {
             if rx.changed().await.is_err() {
-                break; // 会话 handle 全部丢弃 — 看门狗随之结束
+                break; // All session handles dropped; exit watchdog.
             }
             let state = rx.borrow().state;
             match state {
                 State::Error => {
                     if retries >= policy.retries {
                         tracing::warn!(key = %key, "看门狗预算耗尽, 停止自动重连 (等待人工干预)");
-                        // 预算耗尽: 挂起等待状态离开 error (人工重连成功会经 Ready 重置)
+                        // Budget exhausted: wait until the session leaves Error (e.g., manual reconnect resets retries).
                         while rx.changed().await.is_ok() {
                             if rx.borrow().state != State::Error {
                                 retries = 0;

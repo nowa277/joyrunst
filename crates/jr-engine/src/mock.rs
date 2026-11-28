@@ -1,7 +1,7 @@
-//! 无设备 mock 通道 (`test-util` feature) — 状态机/HTTP 全链路测试用。
+//! Device-free mock injection channel (`test-util` feature) for state-machine and HTTP tests.
 //!
-//! [`MockProbe`] 暴露 feed/jrpos 内部值, 让测试直接断言 pitfalls #R7 的
-//! feed 生命周期不变量与 `jrpos` 8 位小数格式。
+//! [`MockProbe`] exposes internal `feed` and `jrpos` state so tests can directly assert
+//! `jrgps_feed` lifecycle invariants and 8-decimal `jrpos` formatting.
 
 use std::sync::{Arc, Mutex};
 
@@ -22,20 +22,20 @@ struct MockState {
     fail_set_point: bool,
 }
 
-/// mock 通道的可观测面 (与通道共享内部状态)。
+/// Observable handle shared with a [`MockChannel`].
 #[derive(Debug, Clone, Default)]
 pub struct MockProbe {
     state: Arc<Mutex<MockState>>,
 }
 
 impl MockProbe {
-    /// jrgps_feed 当前值 (0/1)。
+    /// Current `jrgps_feed` flag (`0` or `1`).
     #[must_use]
     pub fn feed(&self) -> u8 {
         self.state.lock().expect("mock state lock poisoned").feed
     }
 
-    /// 最近一次写入的 jrpos 字符串 (settings 通道格式)。
+    /// Most recently written `jrpos` payload (settings-channel format).
     #[must_use]
     pub fn jrpos(&self) -> Option<String> {
         self.state
@@ -45,7 +45,7 @@ impl MockProbe {
             .clone()
     }
 
-    /// set_point 调用次数。
+    /// Number of `set_point` invocations.
     #[must_use]
     pub fn set_point_count(&self) -> usize {
         self.state
@@ -54,7 +54,7 @@ impl MockProbe {
             .set_point_count
     }
 
-    /// clear 调用次数。
+    /// Number of `clear` invocations.
     #[must_use]
     pub fn clear_count(&self) -> usize {
         self.state
@@ -63,13 +63,13 @@ impl MockProbe {
             .clear_count
     }
 
-    /// 是否已 shutdown。
+    /// Whether `shutdown` has been called.
     #[must_use]
     pub fn closed(&self) -> bool {
         self.state.lock().expect("mock state lock poisoned").closed
     }
 
-    /// 切换 set_point 失败注入 (模拟注入链路故障 → 状态机 error 态)。
+    /// Toggles simulated `set_point` failures to drive the state machine into [`crate::State::Error`].
     pub fn set_fail(&self, fail: bool) {
         self.state
             .lock()
@@ -78,7 +78,7 @@ impl MockProbe {
     }
 }
 
-/// mock 注入通道。
+/// Mock implementation of [`InjectChannel`].
 pub struct MockChannel {
     mode: ChannelMode,
     options: AndroidOptions,
@@ -87,7 +87,7 @@ pub struct MockChannel {
 }
 
 impl MockChannel {
-    /// 创建 (通道, 可观测面) 对。
+    /// Creates a `(MockChannel, MockProbe)` pair.
     #[must_use]
     pub fn new(mode: ChannelMode) -> (Self, MockProbe) {
         let probe = MockProbe::default();
@@ -124,7 +124,7 @@ impl InjectChannel for MockChannel {
         }
         state.set_point_count += 1;
         if self.mode == ChannelMode::Settings {
-            // 与 SettingsChannel 相同的 jrpos 格式 (8 位小数 + accuracy, 含拟真漂移)
+            // Mirror SettingsChannel format: 8 decimal places + accuracy with realism drift.
             let accuracy = (self.options.gps_accuracy * accuracy_factor).max(3.0);
             let accuracy = format!("{accuracy}");
             let accuracy = if accuracy.contains('.') {
@@ -142,7 +142,7 @@ impl InjectChannel for MockChannel {
     }
 
     async fn arm(&mut self) -> Result<(), EngineError> {
-        // 镜像真实语义: 仅 settings 通道有 feed 开关 (testprovider arm 为无操作)
+        // Mirror real backend semantics: only settings mode maintains a jrgps_feed flag.
         if self.mode == ChannelMode::Settings {
             self.probe
                 .state
@@ -192,8 +192,7 @@ impl InjectChannel for MockChannel {
     }
 }
 
-/// mock 工厂 — 固定返回 settings/testprovider 通道, 并保留 [`MockProbe`]
-/// 供测试断言状态机内部的 feed/jrpos 生命周期。
+/// Mock [`ChannelSpawner`] returning a fixed-mode [`MockChannel`] backed by a shared [`MockProbe`].
 #[derive(Debug, Clone)]
 pub struct MockSpawner {
     mode: ChannelMode,
@@ -201,7 +200,7 @@ pub struct MockSpawner {
 }
 
 impl MockSpawner {
-    /// 创建工厂与其可观测面。
+    /// Creates a spawner with a fresh [`MockProbe`].
     #[must_use]
     pub fn new(mode: ChannelMode) -> Self {
         Self {
@@ -210,7 +209,7 @@ impl MockSpawner {
         }
     }
 
-    /// 与工厂将创建的通道共享的可观测面。
+    /// Returns a clone of the shared [`MockProbe`].
     #[must_use]
     pub fn probe(&self) -> MockProbe {
         self.probe.clone()

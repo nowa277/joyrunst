@@ -1,7 +1,7 @@
-//! jr-preset 测试 — 假 adb 记录 argv 断言预置序列/人脸推送流程。
+//! jr-preset tests — fake `adb` / `magick` argv recording for preset and face-push flows.
 //!
-//! 假 adb/假 magick 均为自包含 shell 脚本 (路径烘进脚本, 不碰 env), 与
-//! `crates/jr-engine/tests/argv_lock.rs` 的 FakeAdb 模式一致。
+//! Both fakes are self-contained shell scripts with paths baked in (no env mutation),
+//! following the `FakeAdb` pattern in `crates/jr-engine/tests/argv_lock.rs`.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use super::{PresetParams, device_identity, preset, push_face_with_magick};
 
 static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// 假 adb 的可配置回读值 (默认: jrdevice 为空, stat 4096, cmd location 成功)。
+/// Configurable fake `adb` responses (defaults: empty `jrdevice`, `stat` = 4096, `cmd location` succeeds).
 struct FakeConfig {
     jrdevice: String,
     stat_size: u64,
@@ -29,8 +29,8 @@ impl Default for FakeConfig {
     }
 }
 
-/// 假 adb: 每次 argv 追加进记录文件; `settings get global jrdevice` / `stat -c %s`
-/// 按配置回显, `cmd location` 可按配置注入非零退出。
+/// Fake `adb` shim: logs every invocation's argv, mocks `settings get global jrdevice`
+/// and `stat -c %s`, and optionally injects a non-zero exit for `cmd location`.
 struct FakeAdb {
     record: PathBuf,
     script: PathBuf,
@@ -90,7 +90,7 @@ impl FakeAdb {
         Adb::from_path(self.script.clone())
     }
 
-    /// 记录文件仅在首次调用时生成; 不存在 = 一次都没调用。
+    /// Log file is created lazily on first invocation; absent file means zero calls.
     fn lines(&self) -> Vec<String> {
         std::fs::read_to_string(&self.record)
             .unwrap_or_default()
@@ -100,7 +100,7 @@ impl FakeAdb {
     }
 }
 
-/// 假 magick: 记录 argv 后把首个参数 (源图) 拷到末个参数 (输出)。
+/// Fake `magick` shim: records argv then copies the first arg (source) to the last arg (output).
 struct FakeMagick {
     script: PathBuf,
     record: PathBuf,
@@ -157,11 +157,11 @@ fn chmod_executable(path: &Path) {
         .expect("chmod fake script");
 }
 
-// ---- preset 流水线 ----
+// ---- preset pipeline ----
 
 #[tokio::test]
 async fn preset_command_sequence_matches_adbtools() {
-    // ETXTBSY 防护: 假脚本创建与 spawn 全进程串行
+    // Serialize script creation + spawn across the test process to prevent Linux ETXTBSY.
     let _guard = TEST_LOCK.lock().await;
     let fake = FakeAdb::new("preset-seq", &FakeConfig::default());
     let steps = preset(&fake.adb(), "fake", &PresetParams::default())
@@ -202,7 +202,7 @@ async fn preset_command_sequence_matches_adbtools() {
 
 #[tokio::test]
 async fn preset_settings_mode_adds_location_mode_step() {
-    // ETXTBSY 防护: 假脚本创建与 spawn 全进程串行
+    // Serialize script creation + spawn across the test process to prevent Linux ETXTBSY.
     let _guard = TEST_LOCK.lock().await;
     let fake = FakeAdb::new("preset-settings", &FakeConfig::default());
     let params = PresetParams {
@@ -241,7 +241,7 @@ async fn preset_settings_mode_adds_location_mode_step() {
 
 #[tokio::test]
 async fn preset_cmd_location_failure_is_swallowed() {
-    // ETXTBSY 防护: 假脚本创建与 spawn 全进程串行
+    // Serialize script creation + spawn across the test process to prevent Linux ETXTBSY.
     let _guard = TEST_LOCK.lock().await;
     let fake = FakeAdb::new(
         "preset-cmd-fail",
@@ -281,7 +281,7 @@ async fn preset_cmd_location_failure_is_swallowed() {
 
 #[tokio::test]
 async fn device_identity_keeps_existing_value_even_on_registry_mismatch() {
-    // ETXTBSY 防护: 假脚本创建与 spawn 全进程串行
+    // Serialize script creation + spawn across the test process to prevent Linux ETXTBSY.
     let _guard = TEST_LOCK.lock().await;
     let mismatch = FakeAdb::new(
         "identity-keep-mismatch",
@@ -332,7 +332,7 @@ async fn device_identity_keeps_existing_value_even_on_registry_mismatch() {
 
 #[tokio::test]
 async fn device_identity_writes_jrdevice_only_when_absent() {
-    // ETXTBSY 防护: 假脚本创建与 spawn 全进程串行
+    // Serialize script creation + spawn across the test process to prevent Linux ETXTBSY.
     let _guard = TEST_LOCK.lock().await;
     let fake = FakeAdb::new("identity-set", &FakeConfig::default());
     let params = PresetParams {
@@ -357,7 +357,7 @@ async fn device_identity_writes_jrdevice_only_when_absent() {
 
 #[tokio::test]
 async fn device_identity_passthrough_when_null_and_unconfigured() {
-    // ETXTBSY 防护: 假脚本创建与 spawn 全进程串行
+    // Serialize script creation + spawn across the test process to prevent Linux ETXTBSY.
     let _guard = TEST_LOCK.lock().await;
     let fake = FakeAdb::new(
         "identity-passthrough",
@@ -384,11 +384,11 @@ async fn device_identity_passthrough_when_null_and_unconfigured() {
     );
 }
 
-// ---- 人脸推送 ----
+// ---- face push ----
 
 #[tokio::test]
 async fn push_face_processes_pushes_and_verifies_size() {
-    // ETXTBSY 防护: 假脚本创建与 spawn 全进程串行
+    // Serialize script creation + spawn across the test process to prevent Linux ETXTBSY.
     let _guard = TEST_LOCK.lock().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let source = dir.path().join("face.png");
@@ -473,7 +473,7 @@ async fn push_face_processes_pushes_and_verifies_size() {
 
 #[tokio::test]
 async fn push_face_missing_source_errors_before_adb() {
-    // ETXTBSY 防护: 假脚本创建与 spawn 全进程串行
+    // Serialize script creation + spawn across the test process to prevent Linux ETXTBSY.
     let _guard = TEST_LOCK.lock().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let magick = FakeMagick::passing(dir.path());

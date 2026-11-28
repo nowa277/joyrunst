@@ -1,8 +1,8 @@
-//! DeviceManager — 多设备所有权中心 (M2, ROADMAP)。
+//! Multi-device session ownership registry (`Fleet`).
 //!
-//! 结构性保证 (pitfalls #R8): 同一连接目标 (serial/address) 至多一个活动会话,
-//! 连接成功后再按通道实际 serial 查重 — 物理设备的第二个会话结构性拒绝。
-//! 每会话一个 [`DeviceActor`] + 一个看门狗任务 (D8 方案 A, [`crate::watchdog`])。
+//! Enforces at most one active session per target key and per physical device serial (resolved
+//! post-connect via the discovery cache, preventing concurrent USB + Wi-Fi sessions on the same
+//! phone). Each session owns one [`DeviceActor`] and one recovery watchdog task ([`crate::watchdog`]).
 
 use std::{
     collections::HashMap,
@@ -19,18 +19,18 @@ use crate::{
     watchdog::WatchdogPolicy,
 };
 
-/// 会话条目。
+/// Active session entry tracked by [`Fleet`].
 pub struct SessionEntry {
     pub key: String,
     pub handle: Handle,
     pub watchdog: Option<tokio::task::JoinHandle<()>>,
-    /// 连接目标 (重启恢复用)。
+    /// Original connection target persisted for restart recovery.
     target: SavedTarget,
-    /// 守卫最近一次状态 (由 server 经 [`Fleet::set_guard`] 维护; 重启后据此恢复)。
+    /// Last known guard state (updated via [`Fleet::set_guard`]; restored after restart).
     guard: bool,
 }
 
-/// 持久化的连接目标 — fleet.json 序列化形态。
+/// Persisted connection target serialized in `fleet.json`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum SavedTarget {
@@ -46,7 +46,7 @@ impl SavedTarget {
         }
     }
 
-    /// 还原为连接目标。
+    /// Converts back into a runtime [`Target`].
     #[must_use]
     pub fn to_target(&self) -> Target {
         match self {
@@ -63,15 +63,15 @@ impl SavedTarget {
     }
 }
 
-/// 重启恢复候选 — 上次运行时的会话台账。
+/// Persisted session ledger entry used for crash/restart recovery.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SavedSession {
     pub key: String,
     pub target: SavedTarget,
-    /// 上次退出时守卫是否在跑 (恢复成功后由 server 重新拉起)。
+    /// Whether the guard was active before exit (restarted by the server after reconnect).
     #[serde(default)]
     pub guard: bool,
-    /// 上次落盘时会话是否在播放 (periodic 快照; 恢复时据此续跑或清理注入)。
+    /// Whether playback was active at the last snapshot (determines resume vs. cleanup on recovery).
     #[serde(default)]
     pub playing: bool,
 }
@@ -82,7 +82,7 @@ struct FleetFile {
     sessions: Vec<SavedSession>,
 }
 
-/// 会话快照 — fleet API 聚合用。
+/// Session status snapshot for fleet API aggregation.
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionStatus {
     pub key: String,
@@ -90,7 +90,7 @@ pub struct SessionStatus {
     pub status: crate::Status,
 }
 
-/// 多设备管理器。
+/// Multi-device session manager.
 pub struct Fleet {
     adb: Arc<Adb>,
     spawner: Arc<dyn ChannelSpawner>,
@@ -98,23 +98,23 @@ pub struct Fleet {
     state_dir: Option<PathBuf>,
     watchdog: WatchdogPolicy,
     inner: Mutex<FleetInner>,
-    /// 启动时读入的恢复候选 (取走后清空)。
+    /// Recovery candidates loaded at startup (drained once via [`Fleet::take_recovery_candidates`]).
     recovery: Mutex<Vec<SavedSession>>,
-    /// 上次成功落盘内容 — 周期快照去重 (无变化不写盘)。
+    /// Last successfully written `fleet.json` payload for periodic write deduplication.
     persisted: Mutex<Option<String>>,
 }
 
 #[derive(Default)]
 struct FleetInner {
-    /// key (serial/address) → 会话。
+    /// Session key (serial or Wi-Fi address) -> active session.
     sessions: HashMap<String, SessionEntry>,
-    /// 最近一次成功连接的 key — RS 兼容端点 (`/api/status` 等单设备语义) 的绑定面。
+    /// Most recently connected session key, used by single-device compatibility endpoints (`/api/status`).
     active: Option<String>,
 }
 
 impl Fleet {
-    /// 建管理器。`state_dir` 提供时, 每设备 session 文件为 `<dir>/session-<key>.json`
-    /// (key 中非 `[A-Za-z0-9._-]` 字符替换为 `_`)。
+    /// Creates a new fleet manager. When `state_dir` is set, per-device state files are stored at
+    /// `<dir>/session-<key>.json` (characters outside `[A-Za-z0-9._-]` are replaced with `_`).
     #[must_use]
     pub fn new(
         spawner: Arc<dyn ChannelSpawner>,
@@ -134,8 +134,8 @@ impl Fleet {
             recovery,
             persisted: Mutex::new(None),
         });
-        // 播放状态不在 connect/disconnect 时也需进台账 (崩溃恢复续跑依据):
-        // 每 2s 快照一次 (内容不变不写盘), 用 Weak 避免自引用。
+        // Snapshot playback state every 2 s (deduplicated) so crash recovery knows which sessions
+        // were playing even between connect/disconnect events; uses Weak to avoid a reference cycle.
         if fleet.state_dir.is_some() {
             let weak = Arc::downgrade(&fleet);
             tokio::spawn(async move {
@@ -150,14 +150,14 @@ impl Fleet {
         fleet
     }
 
-    /// 取走启动恢复候选 (server 启动任务调用; 取走即清空, 二次调用返回空)。
-    /// 调用方对每个候选执行 `connect(target)`; 成功且 `guard` 为真时重拉守卫。
+    /// Takes startup recovery candidates once (subsequent calls return empty).
+    /// Callers reconnect each target and restart its guard when `guard` is `true`.
     #[must_use]
     pub fn take_recovery_candidates(&self) -> Vec<SavedSession> {
         std::mem::take(&mut *self.recovery.lock().expect("fleet recovery lock poisoned"))
     }
 
-    /// 维护会话守卫状态并落盘 (server 的 guard-start/-stop 调用)。
+    /// Updates a session's persisted guard flag.
     pub fn set_guard(&self, key: &str, running: bool) {
         let changed = {
             let mut inner = self.inner.lock().expect("fleet lock poisoned");
@@ -174,7 +174,7 @@ impl Fleet {
         }
     }
 
-    /// 当前持久化台账快照 (fleet API 可展示; 也供测试)。
+    /// Returns a snapshot of the current session ledger.
     #[must_use]
     pub fn saved_sessions(&self) -> Vec<SavedSession> {
         let inner = self.inner.lock().expect("fleet lock poisoned");
@@ -190,7 +190,7 @@ impl Fleet {
             .collect()
     }
 
-    /// 台账原子写: `<state_dir>/fleet.json` (state_dir 缺省 = 不持久化)。
+    /// Atomically writes `<state_dir>/fleet.json` (no-op when `state_dir` is `None`).
     fn write_persist(&self) {
         let Some(dir) = &self.state_dir else {
             return;
@@ -222,18 +222,15 @@ impl Fleet {
         *self.persisted.lock().expect("fleet persist lock poisoned") = Some(text);
     }
 
-    /// 设备发现 (只读扫描, 不影响会话)。
+    /// Read-only device discovery handle.
     #[must_use]
     pub fn discovery(&self) -> &Discovery {
         &self.discovery
     }
 
-    /// P2 (审查遗留 sess_437be5a4): 物理身份归一 — 冲突判定的唯一比对面。
-    ///
-    /// 把 transport udid (USB serial / IP:port / mDNS name) 经 discovery 缓存
-    /// (`get-serialno` + mDNS name 反查) 归一到**物理序列号**, 使同一台手机
-    /// USB+WiFi 双接入时归一到同一身份。缓存未命中 (get-serialno 尚未解析完成)
-    /// 回退原始 udid — 保持既有行为, 下一轮发现自愈。
+    /// Normalizes a transport UDID (USB serial, `ip:port`, or mDNS name) to its physical hardware
+    /// serial via the discovery cache so dual USB + Wi-Fi connections to the same phone collide
+    /// deterministically. Falls back to the raw UDID until discovery resolves the serial.
     #[must_use]
     pub fn physical_identity(&self, udid: &str) -> String {
         self.discovery
@@ -241,7 +238,7 @@ impl Fleet {
             .unwrap_or_else(|| udid.to_owned())
     }
 
-    /// 当前活动会话 key (RS 兼容端点绑定面; connect 成功即更新)。
+    /// Most recently connected session key (binding target for single-device endpoints).
     #[must_use]
     pub fn active_key(&self) -> Option<String> {
         self.inner
@@ -251,7 +248,7 @@ impl Fleet {
             .clone()
     }
 
-    /// 按 key 取会话句柄。
+    /// Looks up a session handle by key.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<Handle> {
         self.inner
@@ -262,7 +259,7 @@ impl Fleet {
             .map(|e| e.handle.clone())
     }
 
-    /// 全部会话快照。
+    /// Returns status snapshots for all active sessions.
     #[must_use]
     pub fn sessions(&self) -> Vec<SessionStatus> {
         let inner = self.inner.lock().expect("fleet lock poisoned");
@@ -276,11 +273,11 @@ impl Fleet {
             .collect()
     }
 
-    /// 预置冲突检查 (main.py:195-202 语义): 任一会话以该 serial 处于
-    /// playing/paused → 返回冲突消息 (预置会清 jrgps_feed 掐断注入)。
+    /// Checks whether any session on the same physical device is currently playing or paused.
+    /// Preparing the device clears `jrgps_feed` and would interrupt active injection.
     #[must_use]
     pub fn playing_conflict(&self, serial: &str) -> Option<String> {
-        // P2: 按物理身份归一比对 (USB+WiFi 双接入归一为同一台设备)。
+        // Compare normalized physical identities so USB + Wi-Fi aliases of one phone match.
         let target = self.physical_identity(serial);
         let inner = self.inner.lock().expect("fleet lock poisoned");
         for (key, e) in &inner.sessions {
@@ -299,11 +296,12 @@ impl Fleet {
         None
     }
 
-    /// 连接设备并注册会话。key = `target.serial()`; 重复 key → 结构性拒绝。
-    /// 连接成功后按通道实际 serial 查重 — 物理设备冲突时自动断开新会话并报错。
+    /// Connects to `target` and registers a session keyed by `target.serial()`.
+    /// Rejects duplicate keys upfront and deduplicates by resolved physical serial after connect
+    /// (disconnecting the new session on collision).
     ///
     /// # Errors
-    /// 会话已存在 / connect 失败 / 物理设备冲突 ([`EngineError`], 文本面向用户)。
+    /// Returns [`EngineError`] if a session already exists, connect fails, or a physical collision occurs.
     pub async fn connect(
         self: &Arc<Self>,
         target: Target,
@@ -332,12 +330,12 @@ impl Fleet {
             })
             .await?;
 
-        // 连接成功: 物理设备级查重 (通道实际 serial 可能与请求 key 不同 — 自动选机)。
-        // 冲突判定与注册都在锁内完成, await 点在锁外 (clippy::await-holding-lock)。
+        // Post-connect physical deduplication (auto-selection may resolve to a different serial
+        // than the requested key). Perform collision check and insertion under the lock, keeping
+        // any disconnect await outside the mutex guard.
         let resolved = handle.status().udid.unwrap_or_else(|| key.clone());
-        // P2: 按物理身份归一比对 — 新会话与既有会话都归一到物理序列号,
-        // 同一台手机 USB+WiFi 双接入时归一为同一身份而冲突 (旧实现比 transport
-        // udid, USB serial 与 IP:port 永不相等 → 双会话并行)。
+        // Normalize both new and existing sessions to physical serials so USB serial and Wi-Fi
+        // `ip:port` for the same phone cannot run concurrently.
         let resolved_id = self.physical_identity(&resolved);
         let collision = {
             let mut inner = self.inner.lock().expect("fleet lock poisoned");
@@ -374,7 +372,7 @@ impl Fleet {
             collision
         };
         if collision {
-            // 冲突: 断开新会话并报错 (锁已释放, await 安全)
+            // Lock dropped: safe to await teardown of the colliding session.
             let _ = handle.call(|reply| Command::Disconnect { reply }).await;
             return Err(EngineError::Invalid(format!(
                 "device {resolved} already has an active session"
@@ -384,10 +382,10 @@ impl Fleet {
         Ok((key, handle))
     }
 
-    /// 断开并移除会话 (看门狗先行停止; 会话不存在也返回 Ok — 幂等)。
+    /// Disconnects and removes a session (aborts its watchdog first; idempotent if absent).
     ///
     /// # Errors
-    /// 底层 disconnect 命令失败。
+    /// Returns an error if the underlying disconnect command fails.
     pub async fn disconnect(&self, key: &str) -> Result<(), EngineError> {
         let entry = {
             let mut inner = self.inner.lock().expect("fleet lock poisoned");
@@ -407,7 +405,7 @@ impl Fleet {
             .handle
             .call(|reply| Command::Disconnect { reply })
             .await;
-        // 台账同步 (无论命令成败, 会话已移出所有权表)
+        // Sync ledger even if disconnect failed; the session is already removed from ownership.
         self.write_persist();
         result
     }
@@ -430,7 +428,7 @@ impl Fleet {
     }
 }
 
-/// 启动恢复: 读 `<state_dir>/fleet.json`; 文件缺失/损坏返回空 (best-effort)。
+/// Loads `<state_dir>/fleet.json` on startup; returns empty on missing or corrupt files.
 fn load_recovery(state_dir: Option<&std::path::Path>) -> Vec<SavedSession> {
     let Some(dir) = state_dir else {
         return Vec::new();

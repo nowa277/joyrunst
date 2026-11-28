@@ -1,14 +1,13 @@
-//! jr-registry 测试 — 校验规则 / 备份轮换 / 兼容格式。
-//! 行为基准: `reference/webui/store.py` (load/_norm_entry/save/next_port) 与
-//! `reference/webui/adbtools.py:113-128` (坑 #11 device_identity)。
-//! store.py 无自带测试, 以下为按行为清单固化的 characterization tests。
+//! Characterization tests for jr-registry: validation rules, backup rotation, and schema compatibility.
+//! Behavioral baseline: `reference/webui/store.py` (`load`/`_norm_entry`/`save`/`next_port`) and
+//! `reference/webui/adbtools.py:113-128` (pitfall #11 device identity policy).
 
 use std::fs;
 
 use super::*;
 use tempfile::tempdir;
 
-/// reference/config/devices.json 同构样例 (huawei 缺省字段, 覆盖默认值路径)。
+/// Fixture modeled after `reference/config/devices.json` (`huawei` omits optional fields to exercise defaults).
 const SAMPLE: &str = r#"{
   "vivo": {
     "serial": "10CD9D0FR0001JD",
@@ -30,7 +29,7 @@ const SAMPLE: &str = r#"{
   "_说明": {"note": "元数据透传", "ports": [8765, 8766]}
 }"#;
 
-/// 与 store.py `_norm_entry` 输出同构的全字段最小条目。
+/// Minimal fully populated entry matching `store.py` `_norm_entry` output.
 fn entry(serial: &str, port: u16) -> DeviceEntry {
     DeviceEntry {
         serial: serial.to_owned(),
@@ -44,7 +43,7 @@ fn entry(serial: &str, port: u16) -> DeviceEntry {
     }
 }
 
-/// 临时目录 + 已写入 devices.json 的句柄 (TempDir 须存活到断言结束)。
+/// Creates a temp directory populated with `devices.json`; caller must keep `TempDir` alive for assertions.
 fn registry_with(text: &str) -> (tempfile::TempDir, Registry) {
     let dir = tempdir().expect("tempdir");
     let path = dir.path().join("devices.json");
@@ -53,7 +52,7 @@ fn registry_with(text: &str) -> (tempfile::TempDir, Registry) {
     (dir, reg)
 }
 
-/// 备份目录内的备份文件名 (排序后)。
+/// Sorted list of filenames in the backup directory.
 fn backup_names(reg: &Registry) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(reg.backup_dir())
         .expect("backup dir")
@@ -63,7 +62,7 @@ fn backup_names(reg: &Registry) -> Vec<String> {
     names
 }
 
-// ---------- load: 合法表与默认值 ----------
+// ---------- load: valid documents and defaults ----------
 
 #[test]
 fn load_reads_valid_table() {
@@ -93,7 +92,7 @@ fn load_fills_defaults_for_missing_fields() {
     assert_eq!(e.jrdevice, "");
 }
 
-// ---------- load: 校验失败 ----------
+// ---------- load: validation failures ----------
 
 #[test]
 fn load_rejects_non_snake_case_alias() {
@@ -121,7 +120,7 @@ fn load_rejects_duplicate_ports() {
 
 #[test]
 fn load_errors_carry_alias_context() {
-    // 空白 serial 能过 serde (String 字段), 由 normalize 报错并带上 [alias] 前缀。
+    // Whitespace-only serial passes serde deserialization and fails in normalize() with an [alias] prefix.
     let (_dir, reg) = registry_with(r#"{"x": {"serial": "  ", "port": 1}}"#);
     let err = reg.load().expect_err("blank serial");
     assert!(
@@ -213,7 +212,7 @@ fn normalize_rejects_blank_serial_zero_port_bad_mode() {
 
 #[test]
 fn normalize_accepts_mode_auto() {
-    // 放宽: joyrun_new_device.sh 会写 "auto", store.py 只认前两个。
+    // Relaxed over store.py: joyrun_new_device.sh writes "auto".
     let e = DeviceEntry {
         mode: "auto".into(),
         ..entry("S", 1)
@@ -237,7 +236,7 @@ fn normalize_trims_fields() {
     assert_eq!(e.jrdevice, "AAAA1111");
 }
 
-// ---------- meta 透传 ----------
+// ---------- metadata passthrough ----------
 
 #[test]
 fn meta_keys_pass_through_untouched() {
@@ -255,7 +254,7 @@ fn meta_keys_pass_through_untouched() {
     assert_eq!(doc2.meta, doc.meta, "meta 经落盘后原样保留");
 }
 
-// ---------- save: 备份与轮换 ----------
+// ---------- save: backup and rotation ----------
 
 #[test]
 fn save_creates_timestamped_backup() {
@@ -270,8 +269,8 @@ fn save_creates_timestamped_backup() {
 fn save_rotates_backups_keeping_ten() {
     let (_dir, reg) = registry_with(SAMPLE);
     fs::create_dir_all(reg.backup_dir()).expect("mkdir backups");
-    // 预置 11 份历史备份: unix 秒名 10 位定长, 字典序即时间序;
-    // 本次真实备份的时间戳 (≈1.7e9) 必然排在预置名之后。
+    // Seed 11 older 10-digit Unix timestamps so lexicographic sort matches chronological order;
+    // the newly written backup (~1.7e9) sorts strictly after all seeded entries.
     for i in 1_000_000_000u64..1_000_000_011 {
         fs::write(reg.backup_dir().join(format!("{BAK_PREFIX}{i}")), "old").expect("seed bak");
     }
@@ -304,7 +303,7 @@ fn save_rejects_duplicate_ports_without_backup() {
     let (_dir, reg) = registry_with(SAMPLE);
     let mut doc = reg.load().expect("load");
     let mut e = doc.get("huawei").expect("huawei").clone();
-    e.port = 8765; // 与 vivo 冲突
+    e.port = 8765; // collides with vivo
     doc.upsert("huawei", e).expect("upsert");
     let err = reg.save(&doc).expect_err("duplicate ports");
     assert!(
@@ -327,7 +326,7 @@ fn save_without_existing_file_makes_no_backup() {
     assert!(reg.load().is_ok());
 }
 
-// ---------- save/load 往返 ----------
+// ---------- save/load roundtrip ----------
 
 #[test]
 fn save_then_load_roundtrips_entries() {
@@ -391,20 +390,20 @@ fn upsert_rejects_invalid_alias() {
     assert!(doc.entries.is_empty(), "校验失败不写入");
 }
 
-// ---------- plan_device_identity (adbtools.py:113-128, 坑 #11) ----------
+// ---------- plan_device_identity (adbtools.py:113-128, pitfall #11) ----------
 
 #[test]
 fn plan_identity_keeps_device_value_over_registry() {
     let mut e = entry("S", 1);
     e.jrdevice = "AAAA1111BBBB2222".into();
-    // 配置一致 -> Keep
+    // Matching value -> Keep.
     assert_eq!(
         e.plan_device_identity("AAAA1111BBBB2222"),
         DeviceIdentityPlan::Keep {
             current: "AAAA1111BBBB2222".to_owned()
         }
     );
-    // 配置不一致 -> 仍 Keep, 绝不覆盖设备现值
+    // Mismatched value -> still Keep; never overwrite an existing device value.
     assert_eq!(
         e.plan_device_identity("CCCC3333DDDD4444"),
         DeviceIdentityPlan::Keep {
@@ -423,7 +422,7 @@ fn plan_identity_writes_only_when_device_empty_and_configured() {
             value: "AAAA1111BBBB2222".to_owned()
         }
     );
-    // "null" 与空白同"未设置" (adbtools.py:119-120)
+    // "null" is treated as unset alongside empty strings (adbtools.py:119-120).
     assert_eq!(
         e.plan_device_identity("null"),
         DeviceIdentityPlan::Write {

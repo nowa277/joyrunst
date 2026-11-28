@@ -14,8 +14,9 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
 /**
- * 双通道日志: logcat(XposedBridge) + 文件 (app 外部私有目录 jrpatch.log)
- * 文件通道用于 logcat 缓冲区滚掉后回溯 hook 是否触发。
+ * Dual-sink logger: writes to logcat via XposedBridge and appends to a rotating
+ * file (<externalFilesDir>/jrpatch.log) so hook activity remains inspectable
+ * after the logcat ring buffer wraps.
  */
 public final class JrLog {
     private static final String TAG = "JRPatch";
@@ -28,7 +29,7 @@ public final class JrLog {
 
     private JrLog() {}
 
-    /** handleLoadPackage 阶段调用: 装 Application 钩子拿 Context, 并起兜底轮询线程 */
+    /** Called during handleLoadPackage: hook Application lifecycle for Context and start fallback poll thread. */
     public static void install(ClassLoader cl) {
         XC_MethodHook grab = new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
@@ -58,7 +59,7 @@ public final class JrLog {
         if (c != null) ctx = c.getApplicationContext();
     }
 
-    /** 懒解析: ActivityThread.currentApplication() 兜底 */
+    /** Lazy fallback via ActivityThread.currentApplication(). */
     private static Context ctx() {
         Context c = ctx;
         if (c != null) return c;

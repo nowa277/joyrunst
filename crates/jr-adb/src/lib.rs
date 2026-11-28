@@ -1,17 +1,18 @@
-//! jr-adb — adb 子进程封装 (异步, 参数列表调用, 无 shell=True)。
+//! Async `adb` subprocess wrapper for joyrunst (direct argv invocation, no shell).
 //!
-//! 行为基准: `reference/mockrunning/src/ios_location_controller/android.py:63-109` +
-//! `reference/webui/adbtools.py`。统一两套错误标准 (pitfalls #R4):
-//! 本 crate 只负责进程与文本层; 语义级成败判断提供 [`Adb::shell_checked`],
-//! 需要原始输出的调用方 (如 `cmd location help` 的 -1/255 特判) 用 [`Adb::run`]。
+//! Behavioral baseline: `reference/mockrunning/src/ios_location_controller/android.py:63-109`
+//! and `reference/webui/adbtools.py`. Unifies both error conventions (pitfalls #R4):
+//! this crate owns process execution and text capture; semantic success checks live in
+//! [`Adb::shell_checked`], while callers needing raw exit codes or separated streams
+//! (such as `cmd location help` returning -1/255) use [`Adb::run`] or [`Adb::run_split`].
 
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, time::Duration};
 
-/// 统一子命令超时 — android.py:73 的 15s (adbtools.py 按 8/10/20s 微调, 收口到该值)。
+/// Default subcommand timeout (matches `android.py:73` 15s; consolidates `adbtools.py` 8/10/20s variants).
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// android.py:92-95 的错误嗅探标记 (对小写化后的合并文本做子串匹配)。
+/// Case-insensitive error substrings sniffed from merged command output (`android.py:92-95`).
 const ERROR_MARKERS: [&str; 5] = [
     "error:",
     "exception",
@@ -20,24 +21,24 @@ const ERROR_MARKERS: [&str; 5] = [
     "unknown command",
 ];
 
-/// PATH/home 探测用的可执行文件名 (Windows 需 .exe 后缀, 与 shutil.which 一致)。
+/// Executable filename probed in `PATH` and `$HOME/.local/bin` (Windows requires `.exe`, matching `shutil.which`).
 #[cfg(windows)]
 const ADB_FILE: &str = "adb.exe";
 #[cfg(not(windows))]
 const ADB_FILE: &str = "adb";
 
-/// adb 可执行封装。
+/// Handle to a resolved `adb` executable.
 #[derive(Debug, Clone)]
 pub struct Adb {
     executable: PathBuf,
 }
 
 impl Adb {
-    /// 解析 adb 路径 (单一配置链, pitfalls #R12):
-    /// `RUNST_ADB` 环境变量 → `PATH` 逐目录探测 → `~/.local/bin/adb`。
+    /// Resolves the `adb` binary via a single probe chain (pitfalls #R12):
+    /// `JOYRUNST_ADB` -> `RUNST_ADB` -> `PATH` directories -> `~/.local/bin/adb`.
     ///
     /// # Errors
-    /// 找不到可执行文件时返回 [`Error::ExecutableNotFound`]。
+    /// Returns [`Error::ExecutableNotFound`] if no candidate exists as a regular file.
     pub fn detect() -> Result<Self, Error> {
         env_candidate()
             .or_else(path_candidate)
@@ -46,23 +47,23 @@ impl Adb {
             .ok_or(Error::ExecutableNotFound)
     }
 
-    /// 以显式可执行路径构造 — 供测试注入假 adb (生产入口是 [`Adb::detect`])。
+    /// Constructs a handle from an explicit binary path (for injecting fake `adb` scripts in tests; production callers use [`Adb::detect`]).
     pub fn from_path(path: PathBuf) -> Self {
         Self { executable: path }
     }
 
-    /// 可执行文件路径。
+    /// Path to the resolved `adb` binary.
     #[must_use]
     pub fn executable(&self) -> &PathBuf {
         &self.executable
     }
 
-    /// 执行 adb 子命令 (原始层): 合并 stdout+stderr (UTF-8 lossy, trim 尾部空白),
-    /// 超时即 kill 进程并返回 [`Error::Timeout`]。
-    /// 退出码原样返回 — 调用方自行判断 (android.py 的 help 怪癖在此层不做)。
+    /// Runs an `adb` subcommand at the raw layer: merges stdout + stderr (lossy UTF-8, trimmed),
+    /// kills the child on timeout with [`Error::Timeout`], and returns the raw exit code
+    /// without interpreting command-specific quirks (e.g. `cmd location help`).
     ///
     /// # Errors
-    /// [`Error::Spawn`] / [`Error::Timeout`]。
+    /// Returns [`Error::Spawn`] or [`Error::Timeout`].
     pub async fn run(&self, args: &[&str], timeout: Duration) -> Result<RunOutput, Error> {
         let (exit_code, stdout, stderr) = self.spawn_captured(args, timeout).await?;
         let mut text = stdout;
@@ -73,12 +74,11 @@ impl Adb {
         })
     }
 
-    /// 分离 stdout/stderr 的原始执行层 — 供调用方实现 android.py:80-91 的
-    /// `cmd location help` 退出码 -1/255 特判 (该特判需要 "stderr 为空" 这一条件,
-    /// 合并输出无法表达)。
+    /// Runs an `adb` subcommand with separated stdout/stderr for callers that must distinguish
+    /// empty stderr (specifically the `android.py:80-91` `cmd location help` -1/255 check).
     ///
     /// # Errors
-    /// [`Error::Spawn`] / [`Error::Timeout`]。
+    /// Returns [`Error::Spawn`] or [`Error::Timeout`].
     pub async fn run_split(&self, args: &[&str], timeout: Duration) -> Result<SplitOutput, Error> {
         let (exit_code, stdout, stderr) = self.spawn_captured(args, timeout).await?;
         Ok(SplitOutput {
@@ -88,8 +88,8 @@ impl Adb {
         })
     }
 
-    /// [`run`](Self::run) 与 [`run_split`](Self::run_split) 的公共底层:
-    /// spawn (超时即 kill) + 捕获; 返回退出码与 **未 trim** 的 lossy stdout/stderr。
+    /// Shared execution core for [`run`](Self::run) and [`run_split`](Self::run_split):
+    /// spawns with `kill_on_drop(true)` under a timeout and returns `(exit_code, raw_stdout, raw_stderr)` untrimmed.
     async fn spawn_captured(
         &self,
         args: &[&str],
@@ -110,18 +110,18 @@ impl Adb {
         .map_err(Error::Spawn)?;
 
         Ok((
-            // 信号终止的进程拿不到退出码, 记 -1 (仍非零, 错误判定语义不变)。
+            // Signal-terminated children lack an exit code; map to -1 (non-zero, preserving error semantics).
             output.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&output.stdout).into_owned(),
             String::from_utf8_lossy(&output.stderr).into_owned(),
         ))
     }
 
-    /// `adb devices -l` 解析 — 跳过表头与空行, 解析 serial/state/model。
-    /// `adb` 本身失败 (rc≠0) 返回空列表 (adbtools.py:27-29 语义: server 未起不算错误)。
+    /// Parses `adb devices -l`, skipping the header and blank lines.
+    /// Non-zero exit yields an empty list (`adbtools.py:27-29`: stopped server is not a fatal error).
     ///
     /// # Errors
-    /// 仅 spawn/timeout 层错误。
+    /// Returns only spawn/timeout errors.
     pub async fn devices(&self) -> Result<Vec<DeviceInfo>, Error> {
         let out = self.run(&["devices", "-l"], COMMAND_TIMEOUT).await?;
         if out.exit_code != 0 {
@@ -130,11 +130,11 @@ impl Adb {
         Ok(parse_devices(&out.text))
     }
 
-    /// `adb -s <serial> get-state` — device/offline/unauthorized; 其余输出或非零 =
-    /// [`DeviceState::Missing`] (adbtools.py:53-55 语义: 拿不到状态 = 不在线)。
+    /// Queries `adb -s <serial> get-state`; maps `device`/`offline`/`unauthorized`,
+    /// treating any other output or non-zero exit as [`DeviceState::Missing`] (`adbtools.py:53-55`).
     ///
     /// # Errors
-    /// 仅 spawn/timeout 层错误。
+    /// Returns only spawn/timeout errors.
     pub async fn get_state(&self, serial: &str) -> Result<DeviceState, Error> {
         let out = self
             .run(&["-s", serial, "get-state"], COMMAND_TIMEOUT)
@@ -145,11 +145,11 @@ impl Adb {
         Ok(state_from(&out.text))
     }
 
-    /// `adb -s <udid> get-serialno` — 把 IP/mDNS 形式的 udid 解析成物理序列号,
-    /// 供发现层合并同一设备的多个 transport 条目。
+    /// Resolves a transport UDID (IP/mDNS) to its hardware serial via `adb -s <udid> get-serialno`,
+    /// allowing discovery to deduplicate multiple transports for the same device.
     ///
     /// # Errors
-    /// [`Error::CommandFailed`] / spawn / timeout (设备不可达或 udid 非法)。
+    /// Returns [`Error::CommandFailed`], spawn, or timeout when the device is unreachable or UDID is invalid.
     pub async fn get_serialno(&self, udid: &str) -> Result<String, Error> {
         let args = ["-s", udid, "get-serialno"];
         let out = self.run(&args, COMMAND_TIMEOUT).await?;
@@ -163,13 +163,12 @@ impl Adb {
         Ok(out.text.trim().to_owned())
     }
 
-    /// 语义层 shell: `adb -s <serial> shell <args>`。
-    /// 成败判断 = android.py:92-95: 退出码非零 (无特判豁免) **或** 输出 (小写化) 含
-    /// "error:" / "exception" / "failed" / "cannot connect" / "unknown command"
-    /// 之一 → [`Error::CommandFailed`]。
+    /// Runs `adb -s <serial> shell <args>` with semantic failure checking (`android.py:92-95`):
+    /// non-zero exit (no special exemptions) OR case-insensitive match on [`ERROR_MARKERS`]
+    /// returns [`Error::CommandFailed`].
     ///
     /// # Errors
-    /// [`Error::CommandFailed`] / spawn / timeout。
+    /// Returns [`Error::CommandFailed`], spawn, or timeout.
     pub async fn shell_checked(
         &self,
         serial: &str,
@@ -186,11 +185,11 @@ impl Adb {
         Ok(out.text)
     }
 
-    /// `adb connect <addr>` — 返回合并文本; 成功判断 = rc==0 且文本含 "connected"
-    /// 且不含 "cannot" / "failed" (小写化; adbtools.py:58-62)。
+    /// Runs `adb connect <addr>`; succeeds iff exit is 0, output contains `"connected"`,
+    /// and neither `"cannot"` nor `"failed"` appears (case-insensitive; `adbtools.py:58-62`).
     ///
     /// # Errors
-    /// 判定为失败时 [`Error::CommandFailed`]。
+    /// Returns [`Error::CommandFailed`] when the connection check fails, or spawn/timeout errors.
     pub async fn connect_wifi(&self, address: &str) -> Result<String, Error> {
         let out = self.run(&["connect", address], COMMAND_TIMEOUT).await?;
         let lower = out.text.to_lowercase();
@@ -205,10 +204,10 @@ impl Adb {
         }
     }
 
-    /// adb server 自愈: `kill-server` + 短暂等待 + `start-server` (joyrun_up.sh:28-31)。
+    /// Restarts the adb daemon: `kill-server`, 1s settle delay, then `start-server` (`joyrun_up.sh:28-31`).
     ///
     /// # Errors
-    /// spawn/timeout。
+    /// Returns spawn or timeout errors.
     pub async fn restart_server(&self) -> Result<(), Error> {
         self.run(&["kill-server"], COMMAND_TIMEOUT).await?;
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -216,11 +215,11 @@ impl Adb {
         Ok(())
     }
 
-    /// `adb mdns services` — 无线调试 (mDNS) 服务列表。
-    /// adb 不可用/daemon 未启/rc≠0 一律返回空列表 (发现是 advisory, 不影响主链路)。
+    /// Lists wireless debugging services via `adb mdns services`.
+    /// Returns an empty list on non-zero exit (discovery is advisory and must not block the main path).
     ///
     /// # Errors
-    /// 仅 spawn/timeout 层错误。
+    /// Returns only spawn/timeout errors.
     pub async fn mdns_services(&self) -> Result<Vec<MdnsService>, Error> {
         let out = self.run(&["mdns", "services"], COMMAND_TIMEOUT).await?;
         if out.exit_code != 0 {
@@ -229,11 +228,11 @@ impl Adb {
         Ok(parse_mdns_services(&out.text))
     }
 
-    /// `adb pair <addr> <code>` — 无线调试配对 (Android 11+; 配对码 6 位)。
-    /// 配对码不写入错误文本 (android.py:94-95 语义)。
+    /// Pairs with an Android 11+ wireless debugging endpoint via `adb pair <addr> <code>` (6-digit code).
+    /// Redacts the pairing code from error diagnostics (`android.py:94-95`).
     ///
     /// # Errors
-    /// 码非法 → [`Error::CommandFailed`]; 配对失败原样 CommandFailed。
+    /// Returns [`Error::CommandFailed`] on invalid code or pairing failure, plus spawn/timeout errors.
     pub async fn pair(&self, address: &str, code: &str) -> Result<String, Error> {
         if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
             return Err(Error::CommandFailed {
@@ -254,46 +253,46 @@ impl Adb {
     }
 }
 
-/// [`Adb::run`] 原始输出。
+/// Raw output of [`Adb::run`].
 #[derive(Debug, Clone)]
 pub struct RunOutput {
     pub exit_code: i32,
-    /// stdout+stderr 合并, UTF-8 lossy, 尾部空白已 trim。
+    /// Merged stdout + stderr, lossy UTF-8, trimmed.
     pub text: String,
 }
 
 impl RunOutput {
-    /// android.py:92-95 的文本+退出码嗅探 (不含 help 特判)。
+    /// Combined exit-code and error-marker check (`android.py:92-95`, without help-command exemptions).
     #[must_use]
     pub fn is_error(&self) -> bool {
         self.exit_code != 0 || sniff_error(&self.text)
     }
 }
 
-/// 分离 stdout/stderr 的原始输出 ([`Adb::run_split`])。
+/// Separated stdout/stderr output of [`Adb::run_split`].
 #[derive(Debug, Clone)]
 pub struct SplitOutput {
     pub exit_code: i32,
-    /// utf8 lossy, 尾部空白 trim。
+    /// Lossy UTF-8 stdout, trimmed.
     pub stdout: String,
-    /// 同上。
+    /// Lossy UTF-8 stderr, trimmed.
     pub stderr: String,
 }
 
-/// mDNS 无线调试服务类型。
+/// Classification of an `adb mdns services` advertisement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MdnsKind {
-    /// `_adb-tls-connect._tcp.` — 已配对, 可直接连接。
+    /// `_adb-tls-connect._tcp.` — already paired and directly connectable.
     Connect,
-    /// `_adb-tls-pairing._tcp.` — 待配对 (需 6 位配对码)。
+    /// `_adb-tls-pairing._tcp.` — awaiting 6-digit pairing code.
     Pairing,
-    /// `_adb._tcp.` — 旧式 tcpip 广播 (无 TLS)。
+    /// `_adb._tcp.` — legacy unencrypted tcpip broadcast.
     Legacy,
     Other,
 }
 
-/// `adb mdns services` 一行: `<name> <service_type> <addr:port>`。
+/// Single parsed line from `adb mdns services`: `<name> <service_type> <addr:port>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MdnsService {
     pub name: String,
@@ -301,7 +300,7 @@ pub struct MdnsService {
     pub address: String,
 }
 
-/// `adb mdns services` 输出解析 — 3 列空白分隔; 非 3 列行忽略。
+/// Parses 3-column whitespace-delimited `adb mdns services` output, ignoring headers and malformed lines.
 fn parse_mdns_services(text: &str) -> Vec<MdnsService> {
     text.lines()
         .filter_map(|line| {
@@ -309,7 +308,7 @@ fn parse_mdns_services(text: &str) -> Vec<MdnsService> {
             let name = parts.next()?.to_owned();
             let service_type = parts.next()?.to_owned();
             let address = parts.next()?.to_owned();
-            // 只接受 mDNS 服务类型行 (跳过 "List of discovered mdns services" 等表头/提示行)
+            // Accept only mDNS service rows, skipping headers such as "List of discovered mdns services".
             if !service_type.contains("._tcp") && !service_type.contains("._udp") {
                 return None;
             }
@@ -331,7 +330,7 @@ fn parse_mdns_services(text: &str) -> Vec<MdnsService> {
         .collect()
 }
 
-/// `adb devices -l` 中的单设备信息。
+/// Device record parsed from `adb devices -l`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceInfo {
     pub serial: String,
@@ -339,18 +338,18 @@ pub struct DeviceInfo {
     pub model: String,
 }
 
-/// 设备在线状态。
+/// Connection state reported by `adb`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeviceState {
     Device,
     Offline,
     Unauthorized,
-    /// 任何无法识别/缺失的状态。
+    /// Unrecognized, absent, or unreachable state.
     Missing,
 }
 
-/// adb 层错误。
+/// Errors produced by the `adb` layer.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("adb executable not found (set RUNST_ADB or install platform-tools)")]
@@ -370,17 +369,20 @@ pub enum Error {
     },
 }
 
-/// `RUNST_ADB` 候选: 已设置且指向真实文件才生效 (空值/坏路径回落后续链路)。
+/// Checks `JOYRUNST_ADB` first, falling back to legacy `RUNST_ADB`.
+/// Empty values or nonexistent paths fall through to subsequent probe stages.
 fn env_candidate() -> Option<PathBuf> {
-    let raw = std::env::var_os("RUNST_ADB")?;
-    if raw.is_empty() {
-        return None;
-    }
-    let path = PathBuf::from(raw);
-    path.is_file().then_some(path)
+    ["JOYRUNST_ADB", "RUNST_ADB"].into_iter().find_map(|key| {
+        let raw = std::env::var_os(key)?;
+        if raw.is_empty() {
+            return None;
+        }
+        let path = PathBuf::from(raw);
+        path.is_file().then_some(path)
+    })
 }
 
-/// 逐 `PATH` 目录探测 adb。
+/// Searches `PATH` entries in order for `adb`.
 fn path_candidate() -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths)
@@ -388,14 +390,14 @@ fn path_candidate() -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-/// `~/.local/bin/adb` 候选 (joyrun 环境的常规安装位)。
+/// Probes `~/.local/bin/adb` (standard user-local install path in joyrunst environments).
 fn home_candidate() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     let path = PathBuf::from(home).join(".local/bin").join(ADB_FILE);
     path.is_file().then_some(path)
 }
 
-/// 小写化子串嗅探 — android.py:92-93。
+/// Case-insensitive substring check against [`ERROR_MARKERS`] (`android.py:92-93`).
 fn sniff_error(text: &str) -> bool {
     let lower = text.to_lowercase();
     ERROR_MARKERS.iter().any(|marker| lower.contains(marker))
@@ -413,7 +415,7 @@ fn command_failed(args: &[&str], out: &RunOutput) -> Error {
     }
 }
 
-/// `adb devices -l` 解析 — adbtools.py:25-46: 跳过首行表头与空行, 少于两列的行丢弃。
+/// Parses `adb devices -l` (`adbtools.py:25-46`): drops the header line, blanks, and rows with < 2 columns.
 fn parse_devices(text: &str) -> Vec<DeviceInfo> {
     text.lines().skip(1).filter_map(parse_device_line).collect()
 }
@@ -438,7 +440,7 @@ fn parse_device_line(line: &str) -> Option<DeviceInfo> {
     })
 }
 
-/// 状态映射 — contract: device/offline/unauthorized 之外一律 Missing。
+/// Maps raw adb state strings; anything outside `device`/`offline`/`unauthorized` becomes `Missing`.
 fn state_from(raw: &str) -> DeviceState {
     match raw {
         "device" => DeviceState::Device,

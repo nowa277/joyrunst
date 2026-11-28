@@ -1,7 +1,7 @@
-//! M2 多设备 API 集成测试 — MockSpawner + `Adb::from_path("/nonexistent")`, 无真机。
+//! Multi-device fleet API integration tests (`MockSpawner` + nonexistent ADB, no real device).
 //!
-//! 覆盖: fleet 聚合/重复连接/活动会话绑定/预置冲突/registry/import+route/守卫/人脸
-//! magick 缺失路径。
+//! Covers fleet aggregation, duplicate connect rejection, active-session binding, prepare
+//! conflict, registry CRUD, import/route, face guards, and missing-magick error path.
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -15,13 +15,13 @@ use jr_engine::{ChannelMode, ChannelSpawner, Fleet, WatchdogPolicy, mock::MockSp
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-/// 默认 Host 头 (security_layer 只放行 localhost/127.0.0.1)。
+/// Default `Host` header (`security_layer` allows only `localhost` / `127.0.0.1`).
 const HOST: &str = "127.0.0.1:8765";
 
-/// 合法两点路线 (间距 > 0.1 m)。
+/// Valid two-point route (spacing > 0.1 m).
 const VALID_ROUTE: &str = r#"{"points":[{"lat":31.0,"lng":121.0},{"lat":31.01,"lng":121.01}]}"#;
 
-/// 测试 fixture — router + 临时状态目录 (registry/face/session 文件)。
+/// Test fixture pairing the router with a temp dir for registry, face images, and sessions.
 struct TestApp {
     router: axum::Router,
     dir: tempfile::TempDir,
@@ -103,7 +103,7 @@ async fn post_json(app: &axum::Router, path: &str, body: &str) -> (StatusCode, V
     send(app, request).await
 }
 
-/// 通过 fleet 端点建立会话。
+/// Connects a mock session via `/api/fleet/connect`.
 async fn connect(app: &axum::Router, key: &str) {
     let body = json!({ "platform": "android", "udid": key }).to_string();
     let (status, value) = post_json(app, "/api/fleet/connect", &body).await;
@@ -131,7 +131,7 @@ async fn fleet_lists_two_sessions_and_discovery_mapping() {
         assert_eq!(session["status"]["connected"], true);
     }
     assert_eq!(body["active"], "dev-b");
-    // 发现映射: /nonexistent adb → 空列表 (形状仍为 RS device 对象数组)
+    // Nonexistent ADB yields an empty `discovered` array in the RS device list shape.
     assert!(
         body["discovered"]
             .as_array()
@@ -302,7 +302,7 @@ async fn face_without_magick_reports_magick_error() {
     let app = app();
     connect(&app, "dev-face").await;
 
-    // 文件名校验先于 magick/落盘 — 与 main.py:112-117 一致。
+    // Filename validation runs before magick lookup or disk write (`main.py:112-117`).
     let bad_name = json!({ "filename": "../evil.png", "data_b64": "" }).to_string();
     let (status, body) = post_json(&app, "/api/fleet/dev-face/face", &bad_name).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
@@ -314,7 +314,7 @@ async fn face_without_magick_reports_magick_error() {
         "body: {body}"
     );
 
-    // 本机有 magick 时 push_face 会进入外部工具链路 (并行代理实现中), 跳过该断言。
+    // Skip missing-magick assertion when ImageMagick is installed on the host.
     if magick_available() {
         eprintln!("skip: magick installed, face error path not exercisable");
         return;
@@ -337,7 +337,7 @@ async fn face_without_magick_reports_magick_error() {
     );
 }
 
-/// 与端点同一 magick 解析链 (RUNST_MAGICK → PATH → /usr/bin/magick)。
+/// Mirrors the handler's ImageMagick lookup chain (`RUNST_MAGICK` -> `PATH` -> `/usr/bin/magick`).
 fn magick_available() -> bool {
     if let Some(configured) = std::env::var_os("RUNST_MAGICK")
         && PathBuf::from(configured).is_file()
@@ -372,20 +372,20 @@ async fn fleet_settings_apply_and_lock_while_playing() {
     let app = app();
     connect(&app, "dev-s").await;
 
-    // 未知会话: 400 (M3 真机验收发现的缺口 — per-key settings 此前 404)
+    // Unknown session returns 400 (regression guard for per-key settings routing).
     let body = r#"{"speed_kmh":10.5,"interval":1.0,"speed_variation_pct":0.0,"lateral_variation_m":0.0,"variation_period":10.0,"loop":true,"random_seed":7}"#;
     let (status, value) = post_json(&app, "/api/fleet/nope/settings", body).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "unknown: {value}");
     assert_eq!(value["error"], "no such session: nope");
 
-    // ready 态: 整包 7 字段生效并返回该会话 status
+    // Ready state: full 7-field settings payload takes effect and returns session status.
     let (status, value) = post_json(&app, "/api/fleet/dev-s/settings", body).await;
     assert_eq!(status, StatusCode::OK, "settings: {value}");
     assert_eq!(value["state"], "ready");
     assert_eq!(value["settings"]["speed_kmh"], 10.5);
     assert_eq!(value["settings"]["random_seed"], 7);
 
-    // playing 时锁定 (RS 文案)
+    // Locked while playing (RS error text).
     let (status, value) = post_json(&app, "/api/fleet/dev-s/route", VALID_ROUTE).await;
     assert_eq!(status, StatusCode::OK, "route: {value}");
     let (status, value) = post_json(&app, "/api/fleet/dev-s/start", "{}").await;

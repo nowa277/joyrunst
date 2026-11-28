@@ -1,8 +1,8 @@
-//! jr-preset — 设备预置流水线 (对照 `reference/webui/adbtools.py:84-128`) 与
-//! 人脸推送 (`reference/webui/runner.py:95-122`)。
+//! jr-preset — Device preset pipeline (mirrors `reference/webui/adbtools.py:84-128`)
+//! and face image push (`reference/webui/runner.py:95-122`).
 //!
-//! 预置是一等公民流程 (pitfalls #1/#10): 每步幂等可重入; 步骤产出
-//! [`PresetStep`] 列表供 GUI 流水线展示。
+//! Device presetting is a first-class, idempotent, re-entrant pipeline (pitfalls #1/#10);
+//! each step emits a [`PresetStep`] for GUI progress display.
 
 use std::{
     path::{Path, PathBuf},
@@ -12,19 +12,19 @@ use std::{
 use jr_adb::Adb;
 use serde::Serialize;
 
-/// 预置参数 — 从 registry 条目或未登记默认值构造 (main.py:203-205)。
+/// Preset parameters populated from a registry entry or unregistered defaults (`main.py:203-205`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PresetParams {
-    /// `testprovider | settings | auto` — settings 机型额外写 `secure location_mode 3`。
+    /// `testprovider | settings | auto` — `settings` devices additionally write `secure location_mode 3`.
     pub mode: String,
-    /// 步频 (步/分)。
+    /// Target step cadence (steps/min).
     pub cadence: u32,
-    /// ANDROID_ID 覆盖值 (opt-in; 空 = 不写)。
+    /// `ANDROID_ID` override (opt-in; empty leaves device untouched).
     pub jrdevice: String,
 }
 
 impl Default for PresetParams {
-    /// 未登记设备默认 (main.py:204-205): testprovider / 131。
+    /// Defaults for unregistered devices (`main.py:204-205`): `testprovider` / 131.
     fn default() -> Self {
         Self {
             mode: "testprovider".to_owned(),
@@ -34,7 +34,7 @@ impl Default for PresetParams {
     }
 }
 
-/// 单步结果 — GUI 流水线展示用。
+/// Outcome of a single preset step for GUI pipeline display.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PresetStep {
     pub name: String,
@@ -42,26 +42,26 @@ pub struct PresetStep {
     pub detail: String,
 }
 
-/// 预置错误 (单步失败不中断流水线; 此处仅致命 IO 类)。
+/// Fatal preset/push error (non-fatal per-step failures are recorded in [`PresetStep`] instead of aborting).
 #[derive(Debug, thiserror::Error)]
 pub enum PresetError {
     #[error("{0}")]
     Fatal(String),
 }
 
-/// 设备预置 — adbtools.py:84-110 逐步等价:
-/// 1. `appops set com.joyrunworld.app android:mock_location allow`
-/// 2. `cmd location set-location-enabled true` (无条件幂等, 坑#1; 失败吞掉记 detail)
-/// 3. settings 机型: `settings put secure location_mode 3` (adbtools.py:97-99)
+/// Runs the device preset sequence (`adbtools.py:84-110`):
+/// 1. `appops set com.joyrunworld.app android:mock_location <allow|default>`
+/// 2. `cmd location set-location-enabled true` (unconditional idempotent toggle, pitfall #1; errors swallowed)
+/// 3. `settings` mode only: `settings put secure location_mode 3` (`adbtools.py:97-99`)
 /// 4. `settings put global jrstep_cadence <cadence>`
 /// 5. `settings put global jrstep_on 1`
 /// 6. `settings put global jrface_on 1`
-/// 7. 清残留: `settings put global jrgps_feed 0` + `settings delete global jrpos`
-/// 8. 设备标识: [`device_identity`] (jrdevice opt-in, 坑#11)
-/// 所有 adb 调用超时 15s; 单步失败记录 ok=false 继续 (与 RS 一致, 预置不打断)。
+/// 7. Stale-state cleanup: `settings put global jrgps_feed 0` + `settings delete global jrpos`
+/// 8. Device identity: [`device_identity`] (`jrdevice` opt-in, pitfall #11)
+/// All adb commands time out at 15s; individual step failures record `ok = false` without aborting.
 #[expect(
     clippy::doc_lazy_continuation,
-    reason = "契约文档注释冻结, 不重排原文缩进"
+    reason = "Trailing summary line intentionally follows the numbered contract list directly"
 )]
 pub async fn preset(
     adb: &Adb,
@@ -70,9 +70,9 @@ pub async fn preset(
 ) -> Result<Vec<PresetStep>, PresetError> {
     let mut steps = Vec::with_capacity(8);
 
-    // 仅 settings (华为进程内 GpsFeed) 需要给目标 app 授 android:mock_location allow;
-    // testprovider (vivo 走 adb shell cmd location) 不需要, 顺手置 default 清掉残留,
-    // 避免系统 AppOpsManager 把目标 app 标成活跃 mock 应用。
+    // Only `settings` mode (Huawei in-process GpsFeed) requires `android:mock_location allow` on the target app.
+    // `testprovider` mode (vivo via `adb shell cmd location`) does not — reset to `default` to clear stale ops
+    // so AppOpsManager does not flag the target app as an active mock-location provider.
     let (op_step_name, op_value) = if params.mode == "settings" {
         ("appops mock_location allow", "allow")
     } else {
@@ -88,8 +88,8 @@ pub async fn preset(
         .await,
     ));
 
-    // 坑#1: vivo WiFi 重连会重置定位总开关, 华为把 `cmd location` 整体裁掉报非零;
-    // 无条件幂等补开, 任何失败都吞掉且不阻断后续步骤。
+    // Pitfall #1: vivo Wi-Fi reconnects reset the master location toggle; Huawei ROMs strip `cmd location`
+    // and exit non-zero. Re-enable unconditionally and swallow any failure so later steps still run.
     let location = shell(
         adb,
         serial,
@@ -147,8 +147,8 @@ pub async fn preset(
         .await,
     ));
 
-    // 清残留 (adbtools.py:106-107): 两条命令都执行; 与 Python 的静默忽略不同,
-    // 失败如实记 ok=false (不阻断后续)。
+    // Stale-state cleanup (adbtools.py:106-107): run both commands; unlike the Python script's
+    // silent ignore, report `ok = false` on failure without halting the pipeline.
     let feed = shell(
         adb,
         serial,
@@ -171,9 +171,9 @@ pub async fn preset(
     Ok(steps)
 }
 
-/// 设备标识写入 (adbtools.py:113-128, 坑#11): `jrdevice_rand` 恒归 0;
-/// jrdevice 仅当设备当前值为空且 params.jrdevice 非空才写 — **已值绝不覆盖**。
-/// 返回该步的 (ok, detail)。
+/// Configures device identity (`adbtools.py:113-128`, pitfall #11): always resets
+/// `jrdevice_rand` to `0`, and writes `jrdevice` only when the device has no existing value
+/// and `params.jrdevice` is non-empty — **never overwrites an existing value**.
 pub async fn device_identity(
     adb: &Adb,
     serial: &str,
@@ -184,7 +184,7 @@ pub async fn device_identity(
     let read = shell(adb, serial, &["settings", "get", "global", "jrdevice"]).await;
     let (current, read_error) = match read {
         Ok(text) => (text.trim().to_owned(), None),
-        // 读不到现值时绝不写入 jrdevice: 无法确认是否已有值, 写入可能覆盖设备身份。
+        // Never write jrdevice when the read fails: cannot verify absence without risking an overwrite.
         Err(error) => (String::new(), Some(error)),
     };
 
@@ -240,13 +240,14 @@ pub async fn device_identity(
     })
 }
 
-/// 人脸推送 — runner.push_face 等价:
-/// magick 裁 1080x1920 center-crop JPEG q92 → `mkdir -p` 设备目录 → adb push
-/// `face_use.jpg` → `stat -c %s` 校验。magick 路径: `RUNST_MAGICK` → PATH `magick`
-/// → `/usr/bin/magick`。返回诊断文本 (含设备侧字节数)。
+/// Pushes a face image to the device (parity with `runner.push_face`):
+/// center-crops to 1080x1920 JPEG q92 via ImageMagick `magick`, creates the target directory,
+/// pushes `face_use.jpg` over adb, and verifies non-zero size via `stat -c %s`.
+/// `magick` lookup order: `RUNST_MAGICK` -> `PATH` -> `/usr/bin/magick`.
+/// Returns a diagnostic summary including the on-device byte size.
 ///
 /// # Errors
-/// 源图缺失 / magick 失败 / push 失败。
+/// Fails if the source image is missing, `magick` fails/times out, or `adb push`/`stat` fails.
 pub async fn push_face(
     adb: &Adb,
     serial: &str,
@@ -260,7 +261,7 @@ pub async fn push_face(
     push_face_with_magick(adb, serial, face_path, &magick).await
 }
 
-/// [`push_face`] 的实现体 — 显式传入 magick 路径, 便于无环境变量注入的测试。
+/// Internal implementation of [`push_face`] accepting an explicit `magick` binary path for env-free testing.
 async fn push_face_with_magick(
     adb: &Adb,
     serial: &str,
@@ -278,7 +279,7 @@ async fn push_face_with_magick(
     std::fs::create_dir_all(&face_dir)
         .map_err(|error| PresetError::Fatal(format!("创建人脸临时目录失败: {error}")))?;
     let output = face_dir.join(FACE_FILE);
-    // 提前登记清理: magick/push/stat 任一失败或提前返回都会删除临时文件。
+    // Arm cleanup guard early so any magick/push/stat error or early return removes the temp file.
     let _cleanup = TempFileGuard(output.clone());
 
     let source = face_path.to_string_lossy();
@@ -313,7 +314,7 @@ async fn push_face_with_magick(
         )));
     }
 
-    // 目录失败与 Python 一致地忽略 (push 本身会报错)。
+    // Ignore mkdir failures (matches Python; subsequent adb push will surface real path errors).
     let _ = adb
         .run(
             &["-s", serial, "shell", "mkdir", "-p", FACE_DIR],
@@ -357,8 +358,8 @@ async fn push_face_with_magick(
     Ok(format!("已推送 face_use.jpg ({size} B, 源 {source_name})"))
 }
 
-/// magick 路径解析链: `RUNST_MAGICK` → `PATH` → `/usr/bin/magick` (同 [`Adb::detect`] 风格,
-/// 候选必须是真实文件)。
+/// Resolves the `magick` binary via `RUNST_MAGICK` -> `PATH` -> `/usr/bin/magick`
+/// (same convention as [`Adb::detect`]; candidate must be an existing regular file).
 fn resolve_magick() -> Option<PathBuf> {
     magick_from_env().or_else(magick_from_path).or_else(|| {
         let fallback = PathBuf::from("/usr/bin/magick");
@@ -382,7 +383,7 @@ fn magick_from_path() -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-/// 临时输出清理 — `Drop` 覆盖所有提前返回路径 (Python 的 `finally: unlink`)。
+/// RAII guard removing the temporary output file and its PID subdir on drop (mirrors Python `finally: unlink`).
 struct TempFileGuard(PathBuf);
 
 impl Drop for TempFileGuard {
@@ -394,30 +395,30 @@ impl Drop for TempFileGuard {
     }
 }
 
-/// 预置/推送单条 adb 子命令超时 — adbtools.py 的 15s 基准。
+/// Per-command `adb shell` timeout for preset/stat steps (15s baseline from `adbtools.py`).
 const ADB_TIMEOUT: Duration = Duration::from_secs(15);
-/// push 单次传输超时 (runner.py:113 的 60s)。
+/// Timeout for `adb push` transfer (60s in `runner.py:113`).
 const PUSH_TIMEOUT: Duration = Duration::from_secs(60);
-/// magick 处理超时 (runner.py:108 的 60s)。
+/// Timeout for ImageMagick conversion (60s in `runner.py:108`).
 const MAGICK_TIMEOUT: Duration = Duration::from_secs(60);
-/// 步骤 detail 截断长度 — adbtools.py:91 的 `[:200]`。
+/// Maximum character length for [`PresetStep::detail`] (`adbtools.py:91` `[:200]`).
 const DETAIL_LIMIT: usize = 200;
-/// 设备侧人脸目录 (runner.py:110-113)。
+/// Target directory for face images on device (`runner.py:110-113`).
 const FACE_DIR: &str = "/sdcard/Android/data/com.joyrunworld.app/files";
-/// 推送后的设备侧文件名。
+/// Target filename on device after push.
 const FACE_FILE: &str = "face_use.jpg";
-/// PATH 探测用的可执行文件名 (与 `shutil.which` 的 Windows 后缀行为一致)。
+/// Executable filename probed on `PATH` (matches `shutil.which` Windows suffix rules).
 #[cfg(windows)]
 const MAGICK_FILE: &str = "magick.exe";
 #[cfg(not(windows))]
 const MAGICK_FILE: &str = "magick";
 
-/// `adb -s <serial> shell <args>` 的语义封装 (15s)。
+/// Runs `adb -s <serial> shell <args>` with [`ADB_TIMEOUT`] (15s).
 async fn shell(adb: &Adb, serial: &str, args: &[&str]) -> Result<String, jr_adb::Error> {
     adb.shell_checked(serial, args, ADB_TIMEOUT).await
 }
 
-/// 把一次 shell 结果转成流水线步骤 (失败 ok=false, 不中断)。
+/// Converts a shell command outcome into a [`PresetStep`] (`ok = false` on error, non-fatal).
 fn step_from(name: &str, outcome: Result<String, jr_adb::Error>) -> PresetStep {
     match outcome {
         Ok(detail) => PresetStep {
@@ -433,7 +434,7 @@ fn step_from(name: &str, outcome: Result<String, jr_adb::Error>) -> PresetStep {
     }
 }
 
-/// strip + 按字符截断 (Python `detail.strip()[:limit]`)。
+/// Trims whitespace and truncates to at most `limit` Unicode scalar values (Python `detail.strip()[:limit]`).
 fn clip(text: &str, limit: usize) -> String {
     let text = text.trim();
     if text.chars().count() <= limit {
@@ -443,7 +444,7 @@ fn clip(text: &str, limit: usize) -> String {
     }
 }
 
-/// com.joyrunworld.app 包名 (与 jr-engine::PACKAGE 一致; 独立常量避免 crate 依赖)。
+/// Target app package name (duplicated from `jr-engine::PACKAGE` to avoid a crate dependency).
 pub const PACKAGE: &str = "com.joyrunworld.app";
 
 #[cfg(test)]

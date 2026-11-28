@@ -1,5 +1,5 @@
-//! jr-engine 状态机测试 (mock 通道, 无设备) — 锁定 playback.py 转移语义与
-//! jrgps_feed 生命周期不变量 (pitfalls #R7 结构性修复)。
+//! Device-free state-machine tests (`MockSpawner`) locking transition semantics and
+//! `jrgps_feed` lifecycle invariants.
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -90,7 +90,7 @@ async fn settings_mode_full_lifecycle_with_feed_invariant() {
     let st = handle.status();
     assert!(st.distance_m > 0.0, "playing 后应有里程");
     assert!(st.current.is_some(), "playing 后应有 current");
-    // 8 位小数格式 (protocol.md §2.3)
+    // Verify 8-decimal `jrpos` format (`protocol.md` §2.3).
     let jrpos = probe.jrpos().expect("settings 通道应写 jrpos");
     let parts: Vec<&str> = jrpos.split(',').collect();
     assert_eq!(parts.len(), 3);
@@ -111,7 +111,7 @@ async fn settings_mode_full_lifecycle_with_feed_invariant() {
     assert_eq!(probe.feed(), 0, "stop 必须 clear feed");
     assert_eq!(probe.jrpos(), None, "stop 必须删 jrpos");
 
-    // pitfalls #R7 修复: stop→start 后注入必须复活 (RS 的 bug 是 feed 停在 0)
+    // Regression check: `stop -> start` must re-arm `jrgps_feed` back to 1.
     ok(&handle, |r| Command::Start { reply: r }).await;
     assert_eq!(handle.status().state, State::Playing);
     assert_eq!(probe.feed(), 1, "start 必须 re-arm feed");
@@ -203,7 +203,7 @@ async fn start_requires_device_and_route() {
 async fn route_validation_errors() {
     let (handle, _probe) = spawn(ChannelMode::Settings);
     connect(&handle).await;
-    // 单点 → NodeCount
+    // Single node -> NodeCount error
     let e = handle
         .call(|r| Command::Route {
             points: vec![point(22.93, 113.858)],
@@ -213,7 +213,7 @@ async fn route_validation_errors() {
         .await
         .unwrap_err();
     assert_eq!(e.to_string(), "Route must contain 2 to 10000 nodes");
-    // 纬度越界 (route ±85)
+    // Latitude out of route bounds (±85)
     let e = handle
         .call(|r| Command::Route {
             points: vec![point(88.0, 113.858), point(88.001, 113.858)],
@@ -226,7 +226,7 @@ async fn route_validation_errors() {
         e.to_string(),
         "Coordinates out of range (latitude -85..85, longitude -180..180)"
     );
-    // 零长度
+    // Zero-length route
     let e = handle
         .call(|r| Command::Route {
             points: vec![point(22.93, 113.858), point(22.93, 113.858)],
@@ -296,7 +296,7 @@ async fn send_failure_drives_error_state_and_closes_device() {
 #[tokio::test]
 async fn position_bounds_and_locks() {
     let (handle, _probe) = spawn(ChannelMode::Settings);
-    // 未连接
+    // Rejected when disconnected
     let e = handle
         .call(|r| Command::Position {
             point: point(22.0, 113.0),
@@ -375,14 +375,14 @@ async fn session_round_trip() {
         reply: r,
     })
     .await;
-    // 文件已写: RS session 格式 (name/points[{lat,lng}]/settings)
+    // Verify persisted session JSON schema (`name`, `points[{lat, lng}]`, `settings`).
     let text = std::fs::read_to_string(&path).expect("session file saved");
     let doc: serde_json::Value = serde_json::from_str(&text).expect("valid json");
     assert_eq!(doc["name"], "往返路线");
     assert_eq!(doc["points"].as_array().unwrap().len(), 3);
     assert!(doc["points"][0]["lat"].is_f64());
     assert!(doc["settings"]["loop"].is_boolean());
-    // 新 actor 恢复路线与参数 (playback.py:42-52)
+    // New actor restores route and settings from disk.
     let spawner2 = Arc::new(MockSpawner::new(ChannelMode::Settings));
     let handle2 = DeviceActor::spawn(spawner2, adb, Discovery::offline(), Some(path.clone()));
     let st = handle2.status();
@@ -392,7 +392,7 @@ async fn session_round_trip() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// ---- realism: 精度游走与减速带 (确定性、有界、种子敏感) ----
+// ---- realism: accuracy walk and pace dips (deterministic, bounded, seed-sensitive) ----
 
 #[test]
 fn realism_accuracy_walk_is_deterministic_bounded_and_idempotent() {
@@ -435,7 +435,7 @@ fn realism_dips_start_late_stay_in_band_and_vary_by_seed() {
     }
     assert!(min_factor < 0.8, "一小时内必出现减速带: min={min_factor}");
     assert!(dip_steps > 10, "减速带应有时长 (≥25s): steps={dip_steps}");
-    // 不同种子 ⇒ 带位置不同 (连跑两次轨迹不重合的根基)
+    // Distinct seeds must produce distinct dip schedules across repeat runs.
     let mut r1 = Realism::new(3);
     let mut r2 = Realism::new(4);
     let differs = (0..=120).any(|i| {

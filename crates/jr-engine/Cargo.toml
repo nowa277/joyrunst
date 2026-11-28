@@ -1,6 +1,6 @@
 [package]
 name = "jr-engine"
-description = "注入通道 (testprovider/settings) + 单设备播放状态机"
+description = "Android location injection channels (testprovider/settings) and single-device playback state machine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,10 +18,10 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [features]
-# MockInjectChannel (无设备全链路测试)
+# MockInjectChannel for device-free end-to-end tests
 test-util = []
 
 [dev-dependencies]
-# 自引用以在测试中启用 test-util (cargo 允许 path = ".")
+# Self-dependency to enable test-util in integration tests (Cargo permits path = ".")
 jr-engine = { path = ".", features = ["test-util"] }
 serde_json = { workspace = true }

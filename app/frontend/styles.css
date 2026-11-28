@@ -1,14 +1,13 @@
-/* runst M4 — Ember 暖色主题 (唯一基准: docs/design/DESIGN.md §8)
+/* joyrunst — Ember warm theme (canonical spec: docs/design/DESIGN.md §8)
  *
- * 结构: token → 基础元素 → App Shell → 组件 → Leaflet 覆盖 → 响应式
- * 规则: 暖黑画布 + 四级暖表面 + 发丝线; 橙色单一强调; 仅主按钮允许渐变/微光。
- * 主题: :root 为暗色 Ember; :root[data-theme="light"] 覆盖为暖白亮色。
- * 气质: 呼应应用图标 (橙红齿轮 + 米白疾跑弧线 + 暖黑底)。
- * 字体: Archivo variable (OFL, assets/Archivo.woff2) — Anthropic Sans 风格
- *   的开源近似; 全站 UI 文案已英文化, 不再需要中文回退字体。
+ * Sections: Tokens -> Base -> App Shell -> Components -> Leaflet overrides -> Responsive
+ * Rules: warm-black canvas + four surface tiers + hairline dividers; single orange
+ *        accent; gradients and glow reserved exclusively for primary CTAs.
+ * Themes: :root is dark Ember; :root[data-theme="light"] overrides color/elevation tokens.
+ * Typeface: Archivo variable (OFL, assets/Archivo.woff2); all UI copy is English.
  */
 
-/* ---------- UI 字体 ---------- */
+/* ---------- UI Typeface ---------- */
 
 @font-face {
   font-family: "Archivo";
@@ -23,7 +22,7 @@
 :root {
   color-scheme: dark;
 
-  /* 表面 / 线 / 文本 (暖黑 → 米白) */
+  /* Surfaces / hairlines / ink (warm black -> cream) */
   --canvas: #0b0806;
   --surface-1: #14100d;
   --surface-2: #1b1511;
@@ -36,7 +35,7 @@
   --ink-subtle: #a48e7c;
   --ink-tertiary: #78665a;
 
-  /* 单一强调色 + 语义色 */
+  /* Single accent + semantic colors */
   --accent: #ff6a1a;
   --accent-hover: #ff8a3d;
   --accent-pressed: #e85a0f;
@@ -50,17 +49,17 @@
   --overlay: rgb(0 0 0 / 66%);
   --on-accent: #1c0d05;
 
-  /* 卡片抬升: 暗色保留极轻顶部高光; 亮色换成柔和暖阴影。 */
+  /* Card elevation: subtle top highlight in dark mode; soft warm shadow in light mode. */
   --card-shadow: inset 0 1px 0 rgb(255 255 255 / 4%);
   --inset-highlight: inset 0 1px 0 rgb(255 255 255 / 4%);
 
-  /* 主 CTA 边框 / 辉光 (仅主按钮使用, 避免抢次级动作)。 */
+  /* Primary CTA border and glow (reserved for primary actions). */
   --cta-border: rgb(255 138 61 / 55%);
   --cta-border-hover: rgb(255 170 110 / 70%);
   --cta-shadow-hover: 0 8px 20px rgb(255 106 26 / 24%);
   --cta-shadow-active: 0 3px 10px rgb(255 106 26 / 16%);
 
-  /* 状态点 / 地图圆点 / 空状态暖光。 */
+  /* Status dot, route waypoint dot, and empty-state ambient glow. */
   --status-online-glow:
     0 0 0 2px rgb(255 106 26 / 16%),
     0 0 6px rgb(255 106 26 / 45%);
@@ -72,7 +71,7 @@
     transparent 62%
   );
 
-  /* 间距 (4px 网格) */
+  /* Spacing (4px grid) */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -80,27 +79,27 @@
   --space-5: 24px;
   --space-6: 32px;
 
-  /* 圆角 */
+  /* Radii */
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;
   --radius-pill: 999px;
 
-  /* 字体 */
+  /* Typography */
   --font-sans: Archivo, Inter, -apple-system, "Segoe UI", Roboto, system-ui,
     sans-serif;
   --font-mono: ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, Consolas,
     monospace;
 
-  /* 字号阶梯 — 全站唯一来源; 视觉对齐由 32px 控件高度与统一标签样式保证 */
-  --fs-xs: 11px;   /* 角标/FLEET/footer */
-  --fs-sm: 12px;   /* 标签/说明/mono 明细/徽章 */
-  --fs-md: 13px;   /* 输入/次级按钮 */
-  --fs-base: 14px; /* 正文/主按钮 */
-  --fs-lg: 16px;   /* 卡片/区块标题 */
-  --fs-xl: 20px;   /* 弹窗标题 */
+  /* Type scale — single source of truth; optical alignment comes from 32px controls. */
+  --fs-xs: 11px;   /* badges / FLEET / footer */
+  --fs-sm: 12px;   /* labels / hints / mono telemetry / pills */
+  --fs-md: 13px;   /* inputs / secondary buttons */
+  --fs-base: 14px; /* body / primary buttons */
+  --fs-lg: 16px;   /* card / section headings */
+  --fs-xl: 20px;   /* modal headings */
 
-  /* 布局 / 动效 */
+  /* Layout / motion */
   --topbar-height: 56px;
   --rail-width: 300px;
   --duration: 140ms;
@@ -109,8 +108,8 @@
   accent-color: var(--accent);
 }
 
-/* 亮色: 暖白画布 + 白色表面 + 深暖灰文本; 橙色强调保持同一语义。
- * 只覆盖颜色与抬升 token, 布局/间距/圆角与暗色完全一致。 */
+/* Light theme: warm-white canvas, white surfaces, deep warm-gray ink; same accent semantics.
+ * Overrides only color and elevation tokens; layout, spacing, and radii stay identical. */
 :root[data-theme="light"] {
   color-scheme: light;
 
@@ -139,7 +138,7 @@
     0 1px 2px rgb(45 30 15 / 6%),
     0 8px 24px rgb(45 30 15 / 4%);
 
-  /* 暗色专用的暖米白在亮色下转为暖深色 (选中会话键等)。 */
+  /* Warm cream from dark mode inverts to deep espresso in light mode. */
   --cream: #3a2a1e;
   --accent-gradient: linear-gradient(135deg, var(--accent-hover), var(--accent));
   --inset-highlight: none;
@@ -159,7 +158,7 @@
   );
 }
 
-/* ---------- 基础元素 ---------- */
+/* ---------- Base Elements ---------- */
 
 *,
 *::before,
@@ -260,7 +259,7 @@ a:hover {
   font-weight: 500;
 }
 
-/* ---------- 按钮 ---------- */
+/* ---------- Buttons ---------- */
 
 button {
   display: inline-flex;
@@ -304,7 +303,7 @@ button:focus-visible {
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-/* 次按钮: 表面 + 发丝线 (与基础按钮一致, 显式声明便于阅读)。 */
+/* Secondary button: surface fill + hairline border (explicitly matches base button). */
 button.secondary {
   border-color: var(--hairline);
   background: var(--surface-1);
@@ -316,7 +315,7 @@ button.secondary:hover:not(:disabled) {
   background: var(--surface-2);
 }
 
-/* 危险按钮: 透明底 + 红字红边, 不与主按钮抢视觉。 */
+/* Danger button: transparent fill with red border/ink so it does not compete with primary CTAs. */
 button.danger {
   border-color: var(--danger);
   background: transparent;
@@ -330,9 +329,9 @@ button.danger:hover:not(:disabled) {
   color: var(--danger);
 }
 
-/* 主按钮: 橙色渐变 + 深色字 + 轻微暖光; 只给一级动作
- * (一键开跑 / 保存到会话)。btn-run 在标记里同时带 secondary,
- * 因此显式覆盖并置于 secondary 规则之后。 */
+/* Primary button: orange gradient, dark ink, and warm glow; reserved for primary actions
+ * (e.g., Run / Save to session). btn-run also carries .secondary in markup, so this rule
+ * sits after .secondary and explicitly overrides it. */
 button.primary,
 button[data-testid="btn-run"],
 button.secondary[data-testid="btn-run"] {
@@ -378,7 +377,7 @@ button.secondary[data-testid="btn-run"]:disabled {
   transform: none;
 }
 
-/* 橙色 CTA 上的焦点环: 保留主按钮暖光, 叠加 accent-soft 外圈。 */
+/* Focus ring on orange CTA: keep CTA glow and layer outer accent-soft halo. */
 button.primary:focus-visible,
 button[data-testid="btn-run"]:focus-visible,
 button.secondary[data-testid="btn-run"]:focus-visible {
@@ -388,7 +387,7 @@ button.secondary[data-testid="btn-run"]:focus-visible {
     0 0 0 3px var(--accent-soft);
 }
 
-/* ---------- 输入 / 表单 ---------- */
+/* ---------- Inputs / Forms ---------- */
 
 input[type="text"],
 input[type="number"],
@@ -441,8 +440,7 @@ label {
   font-size: var(--fs-sm);
 }
 
-/* 自定义文件按钮: 隐藏原生 input, 避免 "No file selected" 文案与反馈缺失;
- * 选择后由 .file-name 显示文件名。 */
+/* Custom file trigger: hides native input ("No file selected") while .file-name displays selection. */
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -500,7 +498,7 @@ label.file-button:focus-within {
   white-space: nowrap;
 }
 
-/* 人脸图上传预览胶囊 + 悬停浮卡 + 放大弹窗 */
+/* Face source preview chip, hover card, and lightbox modal. */
 .face-chip-wrap {
   position: relative;
   display: inline-flex;
@@ -626,8 +624,8 @@ button.face-preview-chip:hover:not(:disabled) {
 
 /* ---------- App Shell ---------- */
 
-/* 桌面端固定钉死四边: WebKitGTK 最大化/resize、焦点滚动或连真机后内容暴涨
- * 都无法推动 html/body 滚动或在 footer 下方留下未绘制黑边。 */
+/* Pin shell to all four viewport edges on desktop so WebKitGTK resize, focus scroll,
+ * or dynamic device lists cannot scroll html/body or expose unpainted bands below footer. */
 .app-shell {
   position: fixed;
   inset: 0;
@@ -657,13 +655,13 @@ button.face-preview-chip:hover:not(:disabled) {
   min-width: 0;
 }
 
-/* 品牌艺术字: 同一 29px 高度保持两套 PNG 的视觉比例; 透明背景不拉伸。
- * 暗色显示白字+橙弧, 亮色显示深灰字+橙弧; 默认暗色。 */
+/* Brand wordmark: fixed 29px height with auto width preserves natural aspect ratio across
+ * dark/light PNG variants without horizontal squishing. */
 .brand-wordmark {
   display: block;
   flex: 0 0 auto;
-  width: 108px;
   height: 29px;
+  width: auto;
   object-fit: contain;
   object-position: left center;
   user-select: none;
@@ -682,7 +680,7 @@ button.face-preview-chip:hover:not(:disabled) {
   display: block;
 }
 
-/* FLEET 字标: 与艺术字底边对齐, 作为轻量副标不抢主字标。 */
+/* FLEET subtitle aligned to wordmark baseline as a muted secondary label. */
 .brand .sub {
   align-self: flex-end;
   margin-bottom: 2px;
@@ -727,7 +725,7 @@ button.face-preview-chip:hover:not(:disabled) {
   font-size: var(--fs-md);
 }
 
-/* 主题切换: 紧凑次级按钮, hover 只给暖边框; 不与橙色 CTA 抢视觉。 */
+/* Theme toggle: compact secondary button with warm border on hover. */
 .topbar-actions .theme-toggle {
   gap: var(--space-1);
   padding: 6px 10px;
@@ -791,7 +789,7 @@ button.face-preview-chip:hover:not(:disabled) {
   font-size: var(--fs-xs);
 }
 
-/* ---------- 左栏 ---------- */
+/* ---------- Left Rail ---------- */
 
 .ui-ico {
   display: inline-block;
@@ -860,7 +858,7 @@ button.face-preview-chip:hover:not(:disabled) {
   min-width: 0;
 }
 
-/* 必须覆盖全局 button { height: 32px }, 否则双行会话项底边溢框 */
+/* Must override global button { height: 32px } so two-line session tiles do not clip. */
 button.session-tile {
   position: relative;
   display: grid;
@@ -949,7 +947,7 @@ button.session-tile.selected .session-key {
   font-size: var(--fs-xs);
 }
 
-/* 左栏内的设备卡比主区卡片更紧凑, 用 surface-2 与 rail-section 区分。 */
+/* Rail device cards are tighter than workbench cards and sit on surface-2 for contrast. */
 .rail .card {
   gap: 8px;
   padding: 12px;
@@ -1012,7 +1010,7 @@ button.session-tile.selected .session-key {
   gap: 6px;
 }
 
-/* ---------- 卡片 / 徽章 ---------- */
+/* ---------- Cards / Badges ---------- */
 
 .card {
   display: flex;
@@ -1080,7 +1078,7 @@ button.session-tile.selected .session-key {
 }
 
 
-/* ---------- 状态点 ---------- */
+/* ---------- Status Dots ---------- */
 
 .status-dot {
   display: inline-block;
@@ -1091,7 +1089,7 @@ button.session-tile.selected .session-key {
   background: var(--ink-tertiary);
 }
 
-/* 在线: 橙色暖光小点 (呼应图标); 运行中保持语义绿。 */
+/* Online uses the warm orange accent glow; active playback uses semantic green. */
 .status-dot.online {
   background: var(--accent);
   box-shadow: var(--status-online-glow);
@@ -1110,7 +1108,7 @@ button.session-tile.selected .session-key {
   height: 8px;
 }
 
-/* ---------- 通用行 / 子卡 ---------- */
+/* ---------- Common Rows / Subcards ---------- */
 
 .controls,
 .row {
@@ -1121,7 +1119,7 @@ button.session-tile.selected .session-key {
   min-width: 0;
 }
 
-/* 会话卡首屏快捷配速: 不滚动即可改配速 (播放中自动暂停/续跑)。 */
+/* Above-the-fold quick pace strip on session cards (auto-pauses/resumes if playing). */
 .quick-pace {
   display: flex;
   flex-wrap: wrap;
@@ -1158,7 +1156,7 @@ button.session-tile.selected .session-key {
   font-size: var(--fs-sm);
 }
 
-/* ---------- 地图 ---------- */
+/* ---------- Map ---------- */
 
 .map-panel,
 .map-panel.route-editor {
@@ -1310,7 +1308,7 @@ input.search-input {
   font-weight: 600;
 }
 
-/* ---------- 空状态 ---------- */
+/* ---------- Empty States ---------- */
 
 .detail-empty {
   display: flex;
@@ -1319,13 +1317,13 @@ input.search-input {
   min-height: 9rem;
   color: var(--ink-subtle);
   text-align: center;
-  /* 极淡暖色径向光: 暗色 7%, 亮色降到 5% 的低透明浅暖光。 */
+  /* Subtle warm radial glow: 7% opacity in dark mode, 5% in light mode. */
   background:
     var(--empty-glow),
     var(--surface-1);
 }
 
-/* ---------- 流水线 / 日志 ---------- */
+/* ---------- Pipelines / Logs ---------- */
 
 .steps {
   display: flex;
@@ -1435,7 +1433,7 @@ pre.log {
   word-break: break-word;
 }
 
-/* ---------- 登记表 ---------- */
+/* ---------- Device Registry ---------- */
 
 .table-scroll {
   width: 100%;
@@ -1506,7 +1504,7 @@ pre.log {
   font-size: var(--fs-sm);
 }
 
-/* ---------- 步频计算器 ---------- */
+/* ---------- Cadence Calculator ---------- */
 
 .calc-row {
   display: flex;
@@ -1527,7 +1525,7 @@ pre.log {
   font-weight: 500;
 }
 
-/* ---------- 提示 / 错误 ---------- */
+/* ---------- Notices / Errors ---------- */
 
 .note-ok {
   margin: 0;
@@ -1576,7 +1574,7 @@ pre.log {
   color: var(--danger);
 }
 
-/* ---------- 确认弹窗 ---------- */
+/* ---------- Modals ---------- */
 
 .modal-overlay {
   position: fixed;
@@ -1616,7 +1614,7 @@ pre.log {
   letter-spacing: -0.4px;
 }
 
-/* ---------- Leaflet 深色覆盖 ---------- */
+/* ---------- Leaflet Theme Overrides ---------- */
 
 .leaflet-container {
   border-radius: var(--radius-lg);
@@ -1683,8 +1681,8 @@ pre.log {
   color: var(--ink);
 }
 
-/* 亮色地图: 容器/控件/attribution 全部走 token; 橙色链接用 accent-pressed
- * 提升白底可读性, attribution 小字改用 ink-muted。 */
+/* Light map overrides: container/controls follow tokens; links use accent-pressed
+ * for contrast on light surfaces and attribution uses ink-muted. */
 :root[data-theme="light"] .leaflet-container {
   background: var(--surface-2);
 }
@@ -1766,7 +1764,7 @@ pre.log {
   border-right-color: var(--surface-2);
 }
 
-/* 路线编辑圆点: 主题化填充 + 橙色描边 (map.js 生成 divIcon)。 */
+/* Route waypoint dot: themed fill + orange stroke (divIcon created by map.js). */
 .leaflet-container .runst-route-dot {
   border: 0;
   background: transparent;
@@ -1786,7 +1784,7 @@ pre.log {
   border-color: var(--accent-hover);
 }
 
-/* 编辑模式: 点击地图加点的十字光标。 */
+/* Edit mode: crosshair cursor for click-to-add waypoints. */
 .map-editing,
 .map-editing.leaflet-grab,
 .map-editing .leaflet-grab,
@@ -1794,29 +1792,28 @@ pre.log {
   cursor: crosshair;
 }
 
-/* 深色底图: OSM 瓦片 + 反色滤镜 (只作用瓦片层, 不影响路线/播放点)。
-   CARTO dark_all 需要 API key, 故用该方案保持无密钥可用。
-   滤镜只在暗色主题生效: 亮色下即使 map.js 保留 map-dark-tiles 类,
-   也显示 OSM 原色 (map-fallback-light 无需额外滤镜)。 */
+/* Dark base tiles: OSM tiles + inversion filter scoped to the tile pane so routes
+   and playback markers stay uninverted (avoids CARTO API key requirement).
+   Applied only under dark theme so light mode always shows native OSM colors. */
 :root[data-theme="dark"] .map-dark-tiles .leaflet-tile-pane {
   filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.9)
     sepia(0.18) saturate(1.15);
 }
 
-/* 亮色回退/亮色主题: 明确去掉瓦片滤镜。 */
+/* Light fallback / light theme: explicitly strip tile inversion filter. */
 .map-fallback-light .leaflet-tile-pane,
 :root[data-theme="light"] .leaflet-tile-pane {
   filter: none;
 }
 
-/* 亮色可读性: tertiary 在暖白底上过淡, 正文/脚注/占位改用 subtle。 */
+/* Light-mode legibility: tertiary ink is too faint on warm-white; step up to subtle. */
 :root[data-theme="light"] .topbar-status .small,
 :root[data-theme="light"] .app-shell > footer,
 :root[data-theme="light"] input::placeholder {
   color: var(--ink-subtle);
 }
 
-/* ---------- 响应式: <980px 上下布局, 地图优先 ---------- */
+/* ---------- Responsive: <980px stacked layout, map first ---------- */
 
 @media (max-width: 980px) {
   html,
@@ -1912,17 +1909,16 @@ pre.log {
   }
 }
 
-/* ---------- Bencho widgets (移植段, MIT — bencho.dev/licence) ----------
- * Bencho 设计 token → runst 映射 (只映射, 不新增全局):
- *   --font-ui → --font-sans (数字列用 --font-mono)
- *   --card/--board → --surface-2/--canvas; --fill-slab → --surface-3
- *   --fill-on/--ink → --ink; --pane-edge → --hairline; --signal → --accent
- * 尺寸: Bencho CELL 46px → 32 (配速) / 24 (参数行), toggle 92×46 → 52×26。
+/* ---------- Bencho widgets (ported, MIT — bencho.dev/licence) ----------
+ * Token mapping from Bencho -> joyrunst (reuses existing tokens, no new globals):
+ *   --font-ui -> --font-sans (numeric columns use --font-mono)
+ *   --card/--board -> --surface-2/--canvas; --fill-slab -> --surface-3
+ *   --fill-on/--ink -> --ink; --pane-edge -> --hairline; --signal -> --accent
+ * Scale: Bencho CELL 46px -> 32px (quick pace) / 24px (settings row), toggle 92x46 -> 52x26.
  */
 
-/* ══ Rolling counter ═════════════════════════════════════
-   每键四周 5px → 缩放后 4px; 圆角 = 盒角减同一内距, 键在盒内任意
-   Corner 下保持同心。 */
+/* == Rolling counter =====================================
+   Scaled 4px inset padding keeps inner button radii concentric with outer box. */
 .rct {
   display: inline-flex;
   align-items: center;
@@ -1953,7 +1949,7 @@ pre.log {
   padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
-  /* 按键底色: ink 混入 slab 6% — Bencho 同式, 亮暗主题各自动适应 */
+  /* Button fill: 6% ink mixed into slab adapts cleanly across dark and light themes. */
   background: color-mix(in srgb, var(--ink) 6%, var(--surface-3));
   color: inherit;
   cursor: pointer;
@@ -1983,8 +1979,8 @@ button.rct-btn:active:not(:disabled) {
     0 0 0 4px var(--accent);
 }
 
-/* 数字拥抱自身位数, 键拥抱数字: 一列来去时只动画自己的宽度 —
-   药丸随计数伸缩, 不给没在显示的位数留空。 */
+/* Digits hug their active column count so the pill expands/contracts cleanly
+   as leading digits appear or vanish without reserving dead whitespace. */
 .rct-num {
   display: flex;
   justify-content: center;
@@ -2000,7 +1996,7 @@ button.rct-btn:active:not(:disabled) {
   touch-action: none;
   user-select: none;
   border-radius: var(--radius-sm);
-  /* 滚动中的数字在窗口上下边缘淡出 */
+  /* Fade rolling digits at top and bottom viewport edges. */
   mask-image: linear-gradient(transparent, #000 20%, #000 80%, transparent);
 }
 
@@ -2036,9 +2032,9 @@ button.rct-btn:active:not(:disabled) {
   opacity: 0.7;
 }
 
-/* ══ Wake slider ══════════════════════════════════════════
-   细条是数据标记, 取 ink 的强度: 亮 = ink, 值后 = 32% 混入。
-   高度由组件直写 transform, 这里只管颜色与读数。 */
+/* == Wake slider =========================================
+   Vertical tick marks reflect value intensity (lit = accent, unlit = 32% ink mix).
+   Heights are driven directly via JS transforms; CSS owns color and readout styling. */
 .wks {
   display: inline-flex;
   align-items: center;
@@ -2087,10 +2083,9 @@ button.rct-btn:active:not(:disabled) {
   color: color-mix(in srgb, var(--ink) 72%, var(--surface-2));
 }
 
-/* ══ Liquid toggle ════════════════════════════════════════
-   状态由轨道承载、液点只随行: ON 轨道 accent + on-accent 液点,
-   OFF 轨道 surface-3 + ink-subtle 液点 — 两态是填充斜坡的两端,
-   不是同一颜色的两个值。轨道恒为药丸: 滑动手势的形状语义。 */
+/* == Liquid toggle =======================================
+   Track carries state (ON = accent + on-accent thumb; OFF = surface-3 + muted thumb).
+   Pill geometry signals horizontal drag gesture. */
 .liq-well {
   display: inline-grid;
   place-items: center;
@@ -2105,7 +2100,7 @@ button.rct-btn:active:not(:disabled) {
   border-radius: var(--radius-pill);
   background: var(--surface-3);
   cursor: pointer;
-  /* 是一条可以推的轨道, 不只是按钮 */
+  /* Draggable track, not just a click target. */
   touch-action: none;
   transition: background 420ms ease, border-color var(--duration) var(--ease-out);
 }
@@ -2137,10 +2132,9 @@ button.lq-sw[data-on="true"]:active:not(:disabled) {
   inset: 0;
 }
 
-/* 液点必须不透明 — 过滤层上的半透明填充会被 alpha 阈值吃掉;
-   这里无 goo filter (RECONSTRUCTED 版), 但保持同规则防御未来。
-   left: 0 不可省: inline 元素 left:auto 会落在行盒位置, 把液点
-   推到轨道中央 (原版注释实测)。 */
+/* Keep thumb opaque (transparent fills get clipped under goo alpha thresholds).
+   Explicit left: 0 is mandatory: inline elements with left: auto resolve to
+   their static inline box and shift the thumb toward track center. */
 .lq-thumb {
   position: absolute;
   left: 0;
@@ -2150,8 +2144,8 @@ button.lq-sw[data-on="true"]:active:not(:disabled) {
   margin-top: calc(var(--liq-thumb, 18px) / -2);
   border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--ink) 45%, var(--surface-3));
-  /* transform 全部由 spring 直写 (Framer 原版同理): 这里唯一
-     过渡的是颜色 — 位置/拉伸写 transition 反而吃掉 spring 手感 */
+  /* Spring physics drive transform directly; transition background only so CSS
+     easing does not fight the spring velocity. */
   transition: background 420ms ease;
 }
 
@@ -2165,7 +2159,7 @@ button.lq-sw[data-on="true"]:active:not(:disabled) {
   }
 }
 
-/* ---------- 布局对齐 (本轮新增) ---------- */
+/* ---------- Layout Alignment ---------- */
 
 .card-head-meta {
   margin-left: auto;
@@ -2190,7 +2184,7 @@ button.lq-sw[data-on="true"]:active:not(:disabled) {
   margin-left: auto;
 }
 
-/* 状态行: 5 栏自适应均分, 消除宽屏右侧空地; label 上 / mono 值下 */
+/* Telemetry strip: 5 responsive columns (label over monospace value). */
 .stats-row {
   display: grid;
   grid-template-columns: minmax(175px, 1.45fr) repeat(4, minmax(96px, 1fr));
@@ -2239,7 +2233,7 @@ button.lq-sw[data-on="true"]:active:not(:disabled) {
   white-space: nowrap;
 }
 
-/* 分区 header: 标题 + 说明 + 右侧控件, 守卫/日志/参数三区统一 */
+/* Subcard header: title, truncated hint, and right-aligned control across guard/log/settings. */
 .subcard-head {
   display: flex;
   align-items: center;
@@ -2271,7 +2265,7 @@ button.lq-sw[data-on="true"]:active:not(:disabled) {
   cursor: pointer;
 }
 
-/* 参数表单: 列宽贴内容 (不拉伸药丸), 宽屏沿整行均匀落位消除右侧空地 */
+/* Settings form: content-sized columns distributed across full row width. */
 .field-grid {
   display: flex;
   flex-wrap: wrap;
@@ -2300,7 +2294,7 @@ button.lq-sw[data-on="true"]:active:not(:disabled) {
   text-transform: uppercase;
 }
 
-/* 参数底栏: 左步频估算/自定义, 右主按钮 Apply settings */
+/* Settings footer: cadence estimator/override on left, Apply button on right. */
 .settings-footer {
   justify-content: space-between;
   gap: var(--space-2) var(--space-4);
@@ -2325,12 +2319,12 @@ input.cadence-input {
   width: 9.5rem;
 }
 
-/* 快捷配速行: 计数器与按钮同 32px 基线 */
+/* Quick pace strip: align rolling counter to the 32px button baseline. */
 .quick-pace .rct {
   flex: 0 0 auto;
 }
 
-/* ---------- 地图高度手柄 ---------- */
+/* ---------- Map Resize Handle ---------- */
 
 .map-resize-handle {
   display: flex;

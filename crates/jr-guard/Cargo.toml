@@ -1,6 +1,6 @@
 [package]
 name = "jr-guard"
-description = "人脸验证弹窗守卫 — uiautomator 轮询 → 自动点确定 (对照 scripts/face_watch.py)"
+description = "Face-verification dialog guard: polls uiautomator XML and auto-taps confirm (parity with scripts/face_watch.py)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,7 +1,7 @@
-//! `/api/search` 集成测试 — RS `web.py:94-105` Nominatim 代理契约。
+//! `/api/search` integration tests — RS `web.py:94-105` Nominatim proxy contract.
 //!
-//! 上游用本地 mock HTTP 服务 (127.0.0.1:0), 不访问公网; 断言请求形状
-//! (q/format/limit/addressdetails + 固定 UA) 与响应映射/错误语义。
+//! Uses a local mock HTTP server (`127.0.0.1:0`) with no external network access;
+//! verifies outbound query params, fixed User-Agent, response mapping, and error handling.
 
 use std::{
     path::PathBuf,
@@ -21,19 +21,19 @@ use jr_engine::{ChannelMode, ChannelSpawner, Fleet, WatchdogPolicy, mock::MockSp
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-/// 默认 Host 头 (RS 只放行 localhost/127.0.0.1)。
+/// Default `Host` header (guard layer allows only `localhost` / `127.0.0.1`).
 const HOST: &str = "127.0.0.1:8765";
-/// RS web.py:100 的固定 UA — 契约锁定。
+/// Fixed User-Agent required by RS `web.py:100`.
 const EXPECTED_UA: &str = "RouteStudio/2.0 local location test tool";
 
-/// 上游收到的请求 (断言 query/UA 用)。
+/// Request metadata captured by the mock upstream.
 #[derive(Debug, Clone)]
 struct Captured {
     query: Option<String>,
     user_agent: Option<String>,
 }
 
-/// mock Nominatim 的固定应答。
+/// Canned response state for the mock Nominatim server.
 #[derive(Clone)]
 struct Upstream {
     status: u16,
@@ -57,7 +57,7 @@ async fn upstream_search(
     (status, upstream.body.clone()).into_response()
 }
 
-/// 起一个本地 mock 上游, 返回 (base, 捕获槽)。
+/// Spawns a local mock upstream and returns `(base_url, captured_slot)`.
 async fn spawn_upstream(status: u16, body: String) -> (String, Arc<Mutex<Option<Captured>>>) {
     let captured = Arc::new(Mutex::new(None));
     let app = Router::new()
@@ -79,7 +79,7 @@ async fn spawn_upstream(status: u16, body: String) -> (String, Arc<Mutex<Option<
     (format!("http://{address}"), captured)
 }
 
-/// 测试 app — search_base 指向 mock 上游; 会话用 MockSpawner (无设备)。
+/// Test fixture pointing `search_base` at the mock upstream with a deviceless `MockSpawner`.
 struct TestApp {
     router: Router,
     _dir: tempfile::TempDir,
@@ -146,7 +146,7 @@ async fn search_rejects_invalid_queries() {
     let app = app("http://127.0.0.1:1");
     let too_long = json!({ "query": "地".repeat(201) }).to_string();
     for body in [
-        // 缺 query / 空串 / 纯空白 / 超长 / 非字符串 (RS str() 宽松转换的偏差)
+        // Missing query, empty, whitespace-only, >200 chars, or non-string (strict vs Python str()).
         r#"{}"#.to_owned(),
         json!({ "query": "" }).to_string(),
         json!({ "query": "   " }).to_string(),
@@ -165,7 +165,7 @@ async fn search_forwards_rs_request_and_maps_results() {
     let upstream_body = json!([
         { "display_name": long_name, "lat": "31.2304", "lon": "121.4737" },
         { "display_name": "Second", "lat": "-1.5", "lon": "2.5" },
-        // 上游多余字段被忽略
+        // Extra upstream fields are ignored.
         { "display_name": "Third", "lat": "0", "lon": "0", "place_id": 42 }
     ])
     .to_string();
@@ -180,13 +180,13 @@ async fn search_forwards_rs_request_and_maps_results() {
     assert_eq!(status, StatusCode::OK);
     let results = value["results"].as_array().expect("results array");
     assert_eq!(results.len(), 3);
-    // name 按字符截断 300 (RS str(...)[:300])
+    // Truncate `name` to 300 chars (`str(...)[:300]`).
     assert_eq!(
         results[0]["name"].as_str().expect("name").chars().count(),
         300
     );
     assert_eq!(results[0]["lat"], 31.2304);
-    // 关键: 上游 lat/lon → 响应 lng (RS web.py:104)
+    // Map upstream `lon` to response `lng` (`web.py:104`).
     assert_eq!(results[0]["lng"], 121.4737);
     assert_eq!(results[1]["lng"], 2.5);
     assert_eq!(results[2]["name"], "Third");

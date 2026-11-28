@@ -1,6 +1,6 @@
 [package]
 name = "jr-registry"
-description = "devices.json 事实源读写 — alias/port/wifi 校验 + 时间戳备份 (对照 webui/store.py)"
+description = "Device registry persistence for devices.json: alias/port/wifi validation and timestamped backup rotation"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
