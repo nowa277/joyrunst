@@ -1,142 +1,216 @@
 <div align="center">
 
-<img src="app/src-tauri/icons/icon.png" width="88" alt="runst icon"/>
+<br />
 
-# runst
+<img src="app/src-tauri/icons/icon.png" width="76" alt="joyrunst icon" />
 
-**校园跑自动化控制台 — paceghost 的 Rust 重写**
+<br />
+<br />
 
-统一 Rust 内核 + Tauri 2 桌面应用 · 多设备 Fleet · 地图一级常驻 · 明暗双主题
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="app/frontend/brand-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="app/frontend/brand-light.png" />
+  <img src="app/frontend/brand-dark.png" height="44" alt="joyrunst" />
+</picture>
 
-[![Rust](https://img.shields.io/badge/rust-1.98%20%2B-orange?logo=rust)](https://www.rust-lang.org)
-[![Tauri](https://img.shields.io/badge/Tauri-2-24C8D8?logo=tauri)](https://v2.tauri.app)
-[![Leptos](https://img.shields.io/badge/Leptos-0.8-E55306)](https://leptos.dev)
-[![Platform](https://img.shields.io/badge/platform-Linux%20%C2%B7%20Android-3fb950)](#-快速开始)
-[![Tests](https://img.shields.io/badge/tests-158%20pass-27a644)](#-测试)
+<br />
+
+**面向个人设备自动化测试的 Rust + Tauri 2 多机定位与轨迹控制台**
+
+统一 Rust 状态机内核 · 双通道 GPS 注入与拟真运动模型 · Leptos 0.8 + Ember 触感桌面界面
+
+<br />
+
+[![Rust](https://img.shields.io/badge/Rust-Edition%202024-1c1c1e?style=flat-square&logo=rust&logoColor=ff6a1a)](https://www.rust-lang.org)
+[![Tauri](https://img.shields.io/badge/Tauri-2.0-1c1c1e?style=flat-square&logo=tauri&logoColor=ff6a1a)](https://v2.tauri.app)
+[![Leptos](https://img.shields.io/badge/Leptos-0.8%20CSR-1c1c1e?style=flat-square&color=e55306)](https://leptos.dev)
+[![Tests](https://img.shields.io/badge/Workspace%20Tests-160%20Passing-2e7d32?style=flat-square)](#测试与验证)
+[![Platform](https://img.shields.io/badge/Platform-Linux%20%C2%B7%20Android-1c1c1e?style=flat-square)](#快速开始)
+[![License](https://img.shields.io/badge/License-MIT-1c1c1e?style=flat-square)](Cargo.toml)
+
+<p>
+  <a href="#界面预览">界面预览</a> &nbsp;&middot;&nbsp;
+  <a href="#核心能力">核心能力</a> &nbsp;&middot;&nbsp;
+  <a href="#系统架构">系统架构</a> &nbsp;&middot;&nbsp;
+  <a href="#快速开始">快速开始</a> &nbsp;&middot;&nbsp;
+  <a href="#环境变量与数据目录">配置说明</a> &nbsp;&middot;&nbsp;
+  <a href="#测试与验证">测试与验证</a>
+</p>
+
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hero-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/hero-light.png" />
+  <img src="assets/screenshots/hero-dark.png" width="100%" alt="joyrunst fleet console preview" />
+</picture>
 
 </div>
 
+<br />
+
+> **合规声明**：本项目仅用于**个人自有设备与自有账号**的定位仿真与自动化测试研究。请遵守相关平台的服务条款与当地法律法规，勿用于任何真实赛事或非本人账号。
+
 ---
 
-> ⚠️ **声明**：本项目仅用于**个人自有设备与自有账号**的自动化测试学习，
-> 请遵守所在平台的用户协议与当地法规。请勿用于真实赛事或他人账号。
+## 界面预览
+
+内置 **Ember** 暖色视觉系统，支持暗色与暖白亮色无缝切换（首帧前从 `localStorage` 恢复，零闪烁），全站采用 `Archivo` 可变字体与单色几何 SVG 图标体系。
+
+| Ember Dark | Ember Light |
+| :---: | :---: |
+| ![Ember Dark](assets/screenshots/hero-dark.png) | ![Ember Light](assets/screenshots/hero-light.png) |
 
 ---
 
-## 🖼 界面
+## 核心能力
 
-| 主控制台 | 会话详情 |
-| --- | --- |
-| ![主控制台](assets/screenshots/main-dark.png) | ![会话详情](assets/screenshots/session-detail.png) |
+### 1. 触感交互与高密度控制台
+- **物理弹簧组件（Leptos 0.8 CSR 原生移植）**：里程计数字控制器（`RollingCounter`，支持 `m:ss` 配速 / 小数 / 整数、长按加速、竖拖甩手惯性）、速度尾迹滑条（`WakeSlider`）、面积守恒液滴开关（`LiquidToggle`）。
+- **一级常驻地图工作台**：支持底边拖拽调高并持久化高度、无会话离线草稿编辑、GPX 导入/导出（8 位小数精度）、Nominatim 地点搜索定位。
+- **人脸图上传与实时预览**：选图即生成同高缩略图胶囊、悬停浮卡预览与居中放大弹窗，一键替换并自动推送至设备端 `face_use.jpg`。
+- **受控流水线日志**：设备 `Onboard` 与 `Run` 多步流水线结果收拢于限高滚动面板，可随时折叠隐藏，不挤占参数控制区。
 
-- **地图一级常驻**：打开即见；无会话也能编辑草稿 / 导入 GPX / 地点搜索
-- **设备卡**：同一物理设备（IP / mDNS / USB）按物理序列号合并，命名 = 局域网 `IPv4:port`，唯一入口 **⚡接入**
-- **会话卡**：首屏快捷配速（播放中自动暂停续跑）、运行参数面板、步频计算器
-- **Ember 暖色主题**：明暗双主题 + 品牌艺术字，`localStorage` 持久化，首帧恢复无闪烁
+### 2. 双通道注入与拟真运动内核
+- **双注入通道自动探测**：
+  - `testprovider`：通过 ADB `cmd location` 注入，设备 `com.joyrunworld.app` 的 `android:mock_location` 保持 `default`，停止时自动清理并还原 `com.android.shell` 权限。
+  - `settings`：面向裁剪了 `cmd location` 的 ROM（如华为 EMUI），通过进程内 `GpsFeed` 消费 `jrpos` 注入，并在会话关闭时自动撤销 `mock_location` appop。
+- **拟真轨迹与断点续跑**：20ms 滴答状态机、横向平滑摆动、精度游走与每跑独立随机种子、坐标地形动态海拔、秒级进度快照支持重启续跑。
+- **多设备 Fleet 编排**：物理序列号自动聚合（合并 USB / mDNS / WiFi 入口）、设备级独占锁防止并发冲突、看门狗自动恢复与守护进程管理。
 
-## ✨ 功能
+### 3. 免 Root 模块（`JRPatch v10.2`）
+- 单应用内嵌 LSPatch 架构，不依赖解锁 Bootloader 或系统 Root，保持系统原厂态。
+- 覆盖 `AppOpsManager` 全族方法（`checkOp` / `checkOpNoThrow` / `unsafeCheckOp` / `unsafeCheckOpNoThrow` / `noteOp` 3 参及 API 30+ 5 参）、`Location.CREATOR.createFromParcel` 反序列化底层 `mFieldsMask` 清位、`extras` 清洗、GPS-only 锁定与动态地形海拔兜底，并提供首次清位一次性自检日志（`mock_selftest`）。
 
-| 领域 | 能力 |
-| --- | --- |
-| 注入通道 | **testprovider**（Android mock location）与 **settings**（jrpos 语义）双通道，逐命令对齐 RS 协议 |
-| 多设备 | Fleet 多会话并行、设备级冲突拒绝、看门狗自动恢复注入、`fleet.json` 台账持久化 |
-| 路线 | GPX 导入/导出（8 位小数）、Leaflet 地图加点/拖拽/撤销、地点搜索定位、草稿自动保存 |
-| 播放 | 20ms tick 状态机、`dt=min(pending,2×interval)` 不补射语义、横向摆动噪声、循环圈数 |
-| 配速 | 首屏快捷配速 `5:30` / `5'30"` / 纯分钟，播放中应用自动 `暂停→改参→续跑` |
-| 韧性 | **重启从已跑位置续跑**（playback 秒级快照 + `Motion::resume`），不再回到起点 |
-| 人脸 | 上传人脸图 → 设备侧 `face_use.jpg` 替换；人脸守卫轮询守护 |
-| 登记 | 设备登记表（模式/步频/配速/人脸），预置接入流水线 |
-| 无线 | mDNS 发现、无线配对（6 位码）、`IPv4:port` 直连 |
+---
 
-## 🏗 架构
+## 系统架构
 
+```mermaid
+flowchart TB
+    subgraph Desktop["Tauri 2 Desktop Shell (app/src-tauri)"]
+        UI["Leptos 0.8 CSR Frontend<br/>(app/frontend · Widgets · Leaflet 1.9.4)"]
+        SRV["Embedded jr-server<br/>127.0.0.1:8820 (/api/*)"]
+        UI -- "HTTP / JSON" --> SRV
+    end
+
+    subgraph Core["Rust Core Workspace (crates/*)"]
+        ENG["jr-engine<br/>Fleet · State Machine · Watchdog · Dual Channel"]
+        COR["jr-core<br/>Zero-IO Motion · GPX · CPython PRNG"]
+        REG["jr-registry<br/>Device Table & Persistence"]
+        PRE["jr-preset<br/>Device Provisioning & Face Push"]
+        GRD["jr-guard<br/>Background Polling Guard"]
+        ADB["jr-adb<br/>Typed Subprocess & mDNS Wrapper"]
+    end
+
+    SRV --> ENG & REG & PRE & GRD
+    ENG --> COR & ADB
+    PRE --> ADB
+    GRD --> ADB
+    ADB -- "USB / Wireless ADB" --> DEV["Android Device<br/>(testprovider / JRPatch v10.2)"]
 ```
-┌────────────────────────────────────────────────────────────┐
-│  Tauri 2 桌面壳 (app/src-tauri)                             │
-│  ├─ 内嵌 jr-server ── 127.0.0.1:8820 (/api/fleet …)        │
-│  └─ WebView ── Leptos CSR (app/frontend, trunk 构建)        │
-│         └─ Leaflet 1.9.4 桥 (map.js: 路线/播放点/搜索)       │
-├────────────────────────────────────────────────────────────┤
-│  内核 crates                                                │
-│  ├─ jr-core     纯逻辑零 IO: Settings/Motion/GPX + golden   │
-│  ├─ jr-adb      adb 子进程封装 (参数列表调用/超时/错误分类)    │
-│  ├─ jr-engine   InjectChannel trait + 双通道 + 状态机 actor  │
-│  │              + Fleet 多设备 + 看门狗 + 发现 (serial 缓存) │
-│  ├─ jr-server   axum HTTP — RS /api/* 兼容面                │
-│  ├─ jr-registry 设备登记表 (JSON 持久化)                     │
-│  ├─ jr-preset   预置/人脸推送                                │
-│  └─ jr-guard    人脸守卫 (轮询守护进程)                      │
-└────────────────────────────────────────────────────────────┘
-```
 
-**设计原则**：状态机非法转移不可表示（`jrgps_feed` 是状态衍生量而非独立写）；错误分层
-（thiserror 分域）；全程禁 `unwrap`（测试外）；行为对齐以 `reference/` 只读快照为基准，
-golden 测试固化 Python 语义。
+| Crate / 模块 | 职责说明 |
+| :--- | :--- |
+| `crates/jr-core` | 零 IO 纯逻辑内核：路线几何、拟真运动插值、GPX 解析、CPython 同源 PRNG 与 golden 基线测试 |
+| `crates/jr-adb` | `adb` 子进程强类型封装：参数列表直传防注入、超时与错误分类、mDNS 无线调试发现 |
+| `crates/jr-engine` | `InjectChannel` 双通道实现、20ms 状态机 Actor、多机 `Fleet` 调度与看门狗恢复 |
+| `crates/jr-server` | Axum HTTP 服务（`127.0.0.1:8820`）：`/api/fleet/*`、流水线编排、Nominatim 搜索代理 |
+| `crates/jr-registry` | 设备登记表 JSON 持久化与滚动备份 |
+| `crates/jr-preset` | 设备预置流水线与 ImageMagick 人脸裁切推送 |
+| `crates/jr-guard` | 设备端日志轮询与人脸校验自动守护 |
+| `app/frontend` | Leptos 0.8 CSR 前端（`joyrunst-frontend`）、Bencho 触感组件与 Leaflet 地图桥 |
+| `app/src-tauri` | Tauri 2 桌面宿主，产出单一二进制 `joyrunst`，托管内嵌 `jr-server` 生命周期 |
+| `lsp/module` | `JRPatch v10.2` 免 Root LSPatch 模块源码与双签名构建脚本 |
 
-## 🚀 快速开始
+---
+
+## 快速开始
+
+### 方式一：直接安装桌面发行包（Linux x86_64）
 
 ```bash
-# 0) 系统依赖 (Debian/Ubuntu)
+# AppImage（免 sudo，推荐）
+chmod +x dist/joyrunst-1.0.0-x86_64.AppImage
+./dist/joyrunst-1.0.0-x86_64.AppImage
+
+# 或 Debian / Ubuntu .deb 包
+sudo dpkg -i dist/joyrunst_1.0.0_amd64.deb
+```
+
+### 方式二：从源码构建
+
+```bash
+# 1. 安装系统依赖（Debian / Ubuntu）
 sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
                  librsvg2-dev libxdo-dev libssl-dev
 cargo install trunk
-# adb: 安装 platform-tools, 或放入 ~/.local/bin/adb
+rustup target add wasm32-unknown-unknown
 
-# 1) 构建 + 启动 (后端 8820, 桌面窗口)
-cargo build --release -p app && DISPLAY=:0 ./target/release/runst
+# 2. 构建前端静态资源（嵌入 Tauri 二进制）
+cd app/frontend && trunk build --release && cd ../..
 
-# 2) 前端热更新开发 (可选; 桌面壳读取 app/frontend/dist)
-cd app/frontend && trunk build --release   # 前端产物嵌入二进制
-# 开发热更新 (可选): trunk serve --address 127.0.0.1 --port 1420
-
-# 3) 手机侧: 开发者选项 → USB 调试 (或无线调试),
-#    在 GUI 左栏设备卡点 ⚡接入 完成安装/授权/预置/连接
+# 3. 构建并启动桌面端（内置 jr-server 监听 127.0.0.1:8820）
+cargo build --release -p app
+./target/release/joyrunst
 ```
 
-状态数据落在 `~/.runst/`（`fleet.json` 台账、`session-*.json` 会话与播放进度、
-`face/` 人脸缓存），可直接删除重置。
-
-## 🧪 测试
+前端热重载开发模式：
 
 ```bash
-cargo test --workspace          # 158 项全绿 (golden 固化 Python 语义)
+cd app/frontend && trunk serve --address 127.0.0.1 --port 1420
+```
+
+### 构建 LSPatch 模块（可选）
+
+```bash
+# 默认签名 (sign-20261116.jks)
+./lsp/build_module.sh v10.2
+
+# 指定兼容旧签名覆盖安装（不丢应用数据）
+KS="$PWD/lsp/sign-legacy-default.jks" ./lsp/build_module.sh v10.2-device
+adb install -r lsp/out-v10.2-device/base-487-lspatched.apk
+```
+
+---
+
+## 环境变量与数据目录
+
+所有配置均优先读取 `JOYRUNST_*`，并自动向下兼容旧版 `RUNST_*` 与历史 `~/.runst/` 目录，老用户升级无缝衔接：
+
+| 环境变量 | 兼容别名 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `JOYRUNST_HOME` | `RUNST_HOME` | `~/.joyrunst`（若存在 `~/.runst` 则自动回退） | 运行时状态根目录（`fleet.json`、`session-*.json`） |
+| `JOYRUNST_STATE` | `RUNST_STATE` | `<HOME>/session.json` | 兼容单会话状态文件路径 |
+| `JOYRUNST_REGISTRY` | `RUNST_REGISTRY` | `<HOME>/devices.json` | 设备登记表路径 |
+| `JOYRUNST_FACE_DIR` | `RUNST_FACE_DIR` | `<HOME>/face` | 上传人脸源图缓存目录 |
+| `JOYRUNST_ADB` | `RUNST_ADB` | 自动探测 `PATH` / `~/.local/bin/adb` | 指定 `adb` 可执行文件路径 |
+| `JOYRUNST_APK` | `RUNST_APK` | — | `Onboard` 自动安装使用的补丁 APK 路径 |
+
+---
+
+## 测试与验证
+
+```bash
+# Rust 后端全量测试（160 项：含 golden 轨迹对齐、状态机、argv 锁、HTTP 集成）
+cargo test --workspace --exclude app
+
+# 前端 WASM 类型与构建校验
+cd app/frontend && cargo check --target wasm32-unknown-unknown && trunk build
+
+# 静态检查
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 
-# GUI 回归 (17 项; 需 app:8820 + trunk:1420 + 真机在线)
-cd tests/gui && npm install && npm test
+# Playwright GUI 回归套件（17 个端到端场景）
+cd tests/gui && RUNST_ONLY=14,16,17 node run-all.js
 ```
 
-## 📁 目录
+---
 
-```
-crates/             # 内核 (jr-core/adb/engine/server/registry/preset/guard)
-app/src-tauri/      # Tauri 壳 + 应用图标
-app/frontend/       # Leptos 前端 (main.rs / styles.css / map.js / 品牌艺术字)
-tests/gui/          # Playwright GUI 回归套件 (17 用例)
-assets/faces/       # 人脸素材 (注入测试用)
-assets/route/       # 路线素材 (GPX)
-assets/screenshots/ # README 截图
-docs/               # 设计语言 / 各期验收 / ROADMAP / 背景与协议
-reference/          # paceghost 原始快照 (只读, 不参与构建)
-```
+## 文档索引
 
-## 📊 里程碑
-
-| 期 | 内容 | 状态 |
-| --- | --- | --- |
-| M1 | Rust 内核单设备链路 + 最小 GUI | ✅ 真机 DoD |
-| M2 | 多设备 Fleet / 预置 / 守卫 / 看门狗 / 无线调试 | ✅ 双机 DoD |
-| M3 | 全功能 GUI，bash 脚本退役 | ✅ 真机验收 |
-| M4 | UI 重构（Ember 主题）+ 地图一级常驻 + 真机反馈修复 | ✅ 收官 |
-
-> cron 定时跑 / 日额度 / 跑步历史 / 账号管理（原 M4 Wave 2）经用户拍板**取消**，
-> 手动控制已满足使用。详见 `docs/ROADMAP.md`。
-
-## 📚 文档索引
-
-- [docs/ROADMAP.md](docs/ROADMAP.md) — 分期与最终状态
-- [docs/M4-ACCEPTANCE.md](docs/M4-ACCEPTANCE.md) — UI 验收记录（真机证据）
-- [docs/design/DESIGN.md](docs/design/DESIGN.md) — Ember 设计语言（token/组件规则）
-- [docs/M1-ACCEPTANCE.md](docs/M1-ACCEPTANCE.md) · [M2](docs/M2-ACCEPTANCE.md) · [M3](docs/M3-ACCEPTANCE.md)
-- [docs/background/](docs/background/) — paceghost 架构/协议/坑位沉淀
+- [docs/ROADMAP.md](docs/ROADMAP.md) — 里程碑规划与交付记录
+- [docs/design/DESIGN.md](docs/design/DESIGN.md) — Ember 设计系统规范（Token / 排版 / 组件）
+- [docs/M1-ACCEPTANCE.md](docs/M1-ACCEPTANCE.md) · [M2](docs/M2-ACCEPTANCE.md) · [M3](docs/M3-ACCEPTANCE.md) · [M4](docs/M4-ACCEPTANCE.md) — 各阶段实机验收记录
+- [docs/background/](docs/background/) — 协议契约与平台适配备忘
