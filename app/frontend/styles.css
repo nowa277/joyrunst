@@ -4,7 +4,19 @@
  * 规则: 暖黑画布 + 四级暖表面 + 发丝线; 橙色单一强调; 仅主按钮允许渐变/微光。
  * 主题: :root 为暗色 Ember; :root[data-theme="light"] 覆盖为暖白亮色。
  * 气质: 呼应应用图标 (橙红齿轮 + 米白疾跑弧线 + 暖黑底)。
+ * 字体: Archivo variable (OFL, assets/Archivo.woff2) — Anthropic Sans 风格
+ *   的开源近似; 全站 UI 文案已英文化, 不再需要中文回退字体。
  */
+
+/* ---------- UI 字体 ---------- */
+
+@font-face {
+  font-family: "Archivo";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/Archivo.woff2") format("woff2");
+}
 
 /* ---------- Tokens ---------- */
 
@@ -75,8 +87,8 @@
   --radius-pill: 999px;
 
   /* 字体 */
-  --font-sans: Inter, -apple-system, "Segoe UI", Roboto, system-ui,
-    "Noto Sans SC", sans-serif;
+  --font-sans: Archivo, Inter, -apple-system, "Segoe UI", Roboto, system-ui,
+    sans-serif;
   --font-mono: ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, Consolas,
     monospace;
 
@@ -481,10 +493,134 @@ label.file-button:focus-within {
 }
 
 .file-name {
-  max-width: 20rem;
+  max-width: 12rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 人脸图上传预览胶囊 + 悬停浮卡 + 放大弹窗 */
+.face-chip-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+button.face-preview-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px 0 4px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+}
+
+button.face-preview-chip:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--hairline));
+  background: var(--surface-3);
+}
+
+.face-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid var(--hairline);
+  object-fit: cover;
+  flex: 0 0 auto;
+  background: var(--surface-3);
+}
+
+.face-hover-card {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  z-index: 400;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 188px;
+  padding: 8px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-1);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 32%);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(4px) scale(0.98);
+  transition:
+    opacity 150ms var(--ease-out),
+    transform 150ms var(--ease-out);
+}
+
+.face-chip-wrap:hover .face-hover-card,
+.face-chip-wrap:focus-within .face-hover-card {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.face-hover-img {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--hairline);
+  object-fit: cover;
+  background: var(--surface-3);
+}
+
+.face-hover-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 0 2px;
+}
+
+.face-hover-name {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modal.face-modal {
+  width: min(34rem, 100%);
+  gap: var(--space-3);
+}
+
+.face-modal-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.face-modal-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 220px;
+  padding: var(--space-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+}
+
+.face-modal-img {
+  display: block;
+  max-width: 100%;
+  max-height: 58vh;
+  border-radius: var(--radius-sm);
+  object-fit: contain;
+}
+
+.face-modal-foot {
+  justify-content: flex-end;
 }
 
 /* ---------- App Shell ---------- */
@@ -652,12 +788,18 @@ label.file-button:focus-within {
 
 /* ---------- 左栏 ---------- */
 
+.ui-ico {
+  display: inline-block;
+  flex: 0 0 auto;
+  vertical-align: middle;
+}
+
 .rail-section {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: 10px;
   min-width: 0;
-  padding: var(--space-3);
+  padding: 14px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
   background: var(--surface-1);
@@ -674,65 +816,108 @@ label.file-button:focus-within {
 
 .rail-head h2 {
   color: var(--ink-subtle);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
   font-weight: 600;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.rail-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--ink-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: 1;
+}
+
+.rail-empty {
+  padding: 10px 12px;
+  border: 1px dashed var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  line-height: 1.45;
 }
 
 .session-list,
 .device-list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-2);
   min-width: 0;
 }
 
-.session-tile {
+/* 必须覆盖全局 button { height: 32px }, 否则双行会话项底边溢框 */
+button.session-tile {
+  position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--space-2);
+  gap: 10px;
   width: 100%;
-  padding: 8px 10px;
-  border: 1px solid transparent;
-  border-left: 2px solid transparent;
+  height: auto;
+  min-height: 54px;
+  padding: 10px 12px;
+  border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
-  background: transparent;
+  background: var(--surface-2);
   color: var(--ink);
   font-family: var(--font-sans);
   font-size: var(--fs-md);
+  font-weight: 500;
+  line-height: 1.35;
   text-align: left;
   cursor: pointer;
   transition:
     background-color var(--duration) var(--ease-out),
-    border-color var(--duration) var(--ease-out);
+    border-color var(--duration) var(--ease-out),
+    box-shadow var(--duration) var(--ease-out);
 }
 
-.session-tile:hover:not(:disabled) {
+button.session-tile:hover:not(:disabled) {
   border-color: var(--hairline-strong);
-  background: var(--surface-2);
-}
-
-.session-tile:active:not(:disabled) {
   background: var(--surface-3);
 }
 
-.session-tile.selected {
-  border-color: color-mix(in srgb, var(--accent) 32%, var(--hairline));
-  border-left-color: var(--accent);
-  background: var(--accent-soft);
+button.session-tile:active:not(:disabled) {
+  background: var(--surface-4);
+}
+
+button.session-tile.selected,
+button.session-tile.selected:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--hairline));
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface-2));
   box-shadow: var(--inset-highlight);
 }
 
-.session-tile.selected .session-key {
-  color: var(--cream);
+button.session-tile.selected::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
+
+button.session-tile.selected .session-key {
+  color: var(--ink);
   font-weight: 600;
 }
 
 .session-tile-main {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
 }
 
@@ -740,22 +925,68 @@ label.file-button:focus-within {
   overflow: hidden;
   color: var(--ink);
   font-size: var(--fs-sm);
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-tile-meta {
+  overflow: hidden;
+  font-size: var(--fs-xs);
+  line-height: 1.25;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .session-tile .badge {
   justify-self: end;
+  padding: 2px 7px;
+  font-size: var(--fs-xs);
 }
 
 /* 左栏内的设备卡比主区卡片更紧凑, 用 surface-2 与 rail-section 区分。 */
 .rail .card {
-  gap: var(--space-2);
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 12px;
   border-color: var(--hairline);
   border-radius: var(--radius-md);
   background: var(--surface-2);
-  box-shadow: var(--card-shadow);
+  box-shadow: none;
+}
+
+.device-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.device-card-id {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.device-card-meta {
+  font-size: var(--fs-xs);
+  line-height: 1.3;
+  text-transform: capitalize;
+}
+
+.device-card-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-top: 2px;
+}
+
+.device-onboard-btn {
+  width: 100%;
+  font-size: var(--fs-sm);
 }
 
 .rail .card-head {
@@ -768,7 +999,7 @@ label.file-button:focus-within {
 }
 
 .rail .card button {
-  padding: 5px 9px;
+  padding: 5px 10px;
   font-size: var(--fs-sm);
 }
 
@@ -941,9 +1172,21 @@ label.file-button:focus-within {
   scroll-margin-top: calc(var(--topbar-height) + var(--space-4));
 }
 
+.map-toolbar {
+  justify-content: flex-start;
+}
+
 .map-toolbar strong {
   font-size: var(--fs-base);
   font-weight: 600;
+}
+
+.map-toolbar-hint {
+  margin-left: auto;
+}
+
+.map-toolbar-edit {
+  flex: 0 0 auto;
 }
 
 .map {
@@ -962,18 +1205,41 @@ label.file-button:focus-within {
 }
 
 .map-panel label input[type="text"] {
-  width: 11rem;
+  width: 10.5rem;
+}
+
+.map-footer-bar {
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
 }
 
 .search-row {
-  align-items: stretch;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 1 1 16rem;
+  min-width: 0;
+  max-width: 28rem;
+}
+
+.map-route-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.map-route-actions label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 input.search-input {
-  flex: 1 1 14rem;
+  flex: 1 1 11rem;
   width: 100%;
-  min-width: 10rem;
-  max-width: 26rem;
+  min-width: 9rem;
   background: var(--surface-2);
 }
 
@@ -1589,4 +1855,460 @@ pre.log {
   .map {
     min-height: 240px;
   }
+}
+
+/* ---------- Bencho widgets (移植段, MIT — bencho.dev/licence) ----------
+ * Bencho 设计 token → runst 映射 (只映射, 不新增全局):
+ *   --font-ui → --font-sans (数字列用 --font-mono)
+ *   --card/--board → --surface-2/--canvas; --fill-slab → --surface-3
+ *   --fill-on/--ink → --ink; --pane-edge → --hairline; --signal → --accent
+ * 尺寸: Bencho CELL 46px → 32 (配速) / 24 (参数行), toggle 92×46 → 52×26。
+ */
+
+/* ══ Rolling counter ═════════════════════════════════════
+   每键四周 5px → 缩放后 4px; 圆角 = 盒角减同一内距, 键在盒内任意
+   Corner 下保持同心。 */
+.rct {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  padding: 4px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  transition: border-color var(--duration) var(--ease-out);
+}
+
+.rct:hover {
+  border-color: var(--hairline-strong);
+}
+
+.rct.small {
+  padding: 3px;
+}
+
+.rct-btn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: var(--rct-cell);
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  /* 按键底色: ink 混入 slab 6% — Bencho 同式, 亮暗主题各自动适应 */
+  background: color-mix(in srgb, var(--ink) 6%, var(--surface-3));
+  color: inherit;
+  cursor: pointer;
+  transition:
+    scale 200ms cubic-bezier(0.3, 0.9, 0.4, 1),
+    background-color 160ms ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button.rct-btn:hover:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--ink) 12%, var(--surface-3));
+}
+
+button.rct-btn:active:not(:disabled) {
+  scale: 0.9;
+  border-color: transparent;
+  background: color-mix(in srgb, var(--ink) 16%, var(--surface-3));
+  transition-duration: 110ms;
+}
+
+.rct-btn:focus-visible,
+.rct-num:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--surface-2),
+    0 0 0 4px var(--accent);
+}
+
+/* 数字拥抱自身位数, 键拥抱数字: 一列来去时只动画自己的宽度 —
+   药丸随计数伸缩, 不给没在显示的位数留空。 */
+.rct-num {
+  display: flex;
+  justify-content: center;
+  padding: 0 10px;
+  height: var(--rct-cell);
+  font-size: var(--rct-font);
+  font-weight: 500;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: var(--rct-cell);
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  border-radius: var(--radius-sm);
+  /* 滚动中的数字在窗口上下边缘淡出 */
+  mask-image: linear-gradient(transparent, #000 20%, #000 80%, transparent);
+}
+
+.rct-col {
+  width: 0;
+  opacity: 0;
+  overflow: hidden;
+  height: var(--rct-cell);
+  transition:
+    width 320ms cubic-bezier(0.3, 1.2, 0.4, 1),
+    opacity 220ms ease;
+}
+
+.rct-col.lit {
+  width: 0.64em;
+  opacity: 1;
+}
+
+.rct-strip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  will-change: transform;
+}
+
+.rct-strip > span {
+  height: var(--rct-cell);
+}
+
+.rct-sep {
+  min-width: 0.28em;
+  padding: 0 0.05em;
+  opacity: 0.7;
+}
+
+/* ══ Wake slider ══════════════════════════════════════════
+   细条是数据标记, 取 ink 的强度: 亮 = ink, 值后 = 32% 混入。
+   高度由组件直写 transform, 这里只管颜色与读数。 */
+.wks {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--ink);
+}
+
+.wks-track {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  border-radius: var(--radius-sm);
+}
+
+.wks-track:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 6px;
+}
+
+.wks-bar {
+  flex: none;
+  width: 3px;
+  height: 14px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--ink) 32%, var(--surface-2));
+  transform-origin: 50% 50%;
+  transition: background-color 160ms ease;
+}
+
+.wks-bar.lit {
+  background: var(--accent);
+}
+
+.wks-value {
+  min-width: 3ch;
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--ink) 72%, var(--surface-2));
+}
+
+/* ══ Liquid toggle ════════════════════════════════════════
+   状态由轨道承载、液点只随行: ON 轨道 accent + on-accent 液点,
+   OFF 轨道 surface-3 + ink-subtle 液点 — 两态是填充斜坡的两端,
+   不是同一颜色的两个值。轨道恒为药丸: 滑动手势的形状语义。 */
+.liq-well {
+  display: inline-grid;
+  place-items: center;
+}
+
+.lq-sw {
+  position: relative;
+  width: 52px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  background: var(--surface-3);
+  cursor: pointer;
+  /* 是一条可以推的轨道, 不只是按钮 */
+  touch-action: none;
+  transition: background 420ms ease, border-color var(--duration) var(--ease-out);
+}
+
+button.lq-sw:hover:not(:disabled) {
+  border-color: var(--hairline-strong);
+  background: var(--surface-3);
+}
+
+button.lq-sw:active:not(:disabled) {
+  background: var(--surface-3);
+}
+
+button.lq-sw[data-on="true"],
+button.lq-sw[data-on="true"]:hover:not(:disabled),
+button.lq-sw[data-on="true"]:active:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.lq-sw:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.lq-blobs {
+  position: absolute;
+  inset: 0;
+}
+
+/* 液点必须不透明 — 过滤层上的半透明填充会被 alpha 阈值吃掉;
+   这里无 goo filter (RECONSTRUCTED 版), 但保持同规则防御未来。
+   left: 0 不可省: inline 元素 left:auto 会落在行盒位置, 把液点
+   推到轨道中央 (原版注释实测)。 */
+.lq-thumb {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: var(--liq-thumb, 18px);
+  height: var(--liq-thumb, 18px);
+  margin-top: calc(var(--liq-thumb, 18px) / -2);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--ink) 45%, var(--surface-3));
+  /* transform 全部由 spring 直写 (Framer 原版同理): 这里唯一
+     过渡的是颜色 — 位置/拉伸写 transition 反而吃掉 spring 手感 */
+  transition: background 420ms ease;
+}
+
+.lq-sw[data-on="true"] .lq-thumb {
+  background: var(--on-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lq-thumb {
+    transition-duration: 160ms;
+  }
+}
+
+/* ---------- 布局对齐 (本轮新增) ---------- */
+
+.card-head-meta {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+}
+
+.controls {
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+}
+
+.controls-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.controls-util {
+  margin-left: auto;
+}
+
+/* 状态行: 5 栏自适应均分, 消除宽屏右侧空地; label 上 / mono 值下 */
+.stats-row {
+  display: grid;
+  grid-template-columns: minmax(175px, 1.45fr) repeat(4, minmax(96px, 1fr));
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+
+.stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.stat + .stat {
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--hairline);
+}
+
+@media (max-width: 980px) {
+  .stats-row {
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  }
+
+  .stat + .stat {
+    padding-left: 0;
+    border-left: 0;
+  }
+}
+
+.stat-label {
+  color: var(--ink-tertiary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.stat-value {
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+
+/* 分区 header: 标题 + 说明 + 右侧控件, 守卫/日志/参数三区统一 */
+.subcard-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.subcard-head strong {
+  flex: 0 0 auto;
+  font-size: var(--fs-md);
+}
+
+.subcard-head .muted {
+  flex: 1 1 auto;
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subcard-head .check,
+.subcard-head .liq-well {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--ink-subtle);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+/* 参数表单: 列宽贴内容 (不拉伸药丸), 宽屏沿整行均匀落位消除右侧空地 */
+.field-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-4);
+  min-width: 0;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  flex: 0 0 auto;
+}
+
+.field-slider .wks {
+  min-height: 32px;
+}
+
+.field-label {
+  color: var(--ink-subtle);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* 参数底栏: 左步频估算/自定义, 右主按钮 Apply settings */
+.settings-footer {
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--hairline);
+}
+
+.cadence-group,
+.settings-apply-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.settings-apply-group {
+  margin-left: auto;
+}
+
+input.cadence-input {
+  width: 9.5rem;
+}
+
+/* 快捷配速行: 计数器与按钮同 32px 基线 */
+.quick-pace .rct {
+  flex: 0 0 auto;
+}
+
+/* ---------- 地图高度手柄 ---------- */
+
+.map-resize-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 8px;
+  margin-top: calc(var(--space-1) * -1);
+  border-radius: var(--radius-sm);
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  transition: background-color var(--duration) var(--ease-out);
+}
+
+.map-resize-handle:hover,
+.map-resize-handle:active {
+  background: var(--accent-soft);
+}
+
+.map-resize-handle .grip {
+  width: 36px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--hairline-strong);
+  transition: background-color var(--duration) var(--ease-out);
+}
+
+.map-resize-handle:hover .grip,
+.map-resize-handle:active .grip {
+  background: var(--accent);
+}
+
+.map-resize-handle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }

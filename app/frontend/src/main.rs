@@ -16,6 +16,10 @@ use serde_json::{Value, json};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
+use widgets::{LiquidToggle, RollingCounter, WakeSlider, decimal_cols, int_cols, pace_cols};
+
+pub mod widgets;
+
 const API: &str = "http://127.0.0.1:8820";
 
 // ---------- 契约类型 (宽松解析: 未知字段忽略, 缺省字段回落) ----------
@@ -276,26 +280,6 @@ fn cell(v: &Value) -> String {
     }
 }
 
-fn session_metrics(fleet: &Option<FleetData>, key: &str) -> String {
-    let Some(s) = find_session(fleet, key) else {
-        return "位置 - · 里程 - · 用时 - · 圈数 - · 速度 -".to_owned();
-    };
-    let pos = s
-        .status
-        .current
-        .as_ref()
-        .map(|p| format!("{:.6}, {:.6}", p.lat, p.lng))
-        .unwrap_or_else(|| "-".to_owned());
-    format!(
-        "位置 {pos} · 里程 {:.0} / {:.0} m · 用时 {} · 圈数 {} · 速度 {:.2} km/h",
-        s.status.distance_m,
-        s.status.total_m,
-        fmt_elapsed(s.status.elapsed_s),
-        s.status.laps,
-        s.status.speed_kmh
-    )
-}
-
 fn session_route(fleet: &Option<FleetData>, key: &str) -> String {
     match find_session(fleet, key).and_then(|s| s.status.route.as_ref()) {
         Some(r) => {
@@ -304,20 +288,21 @@ fn session_route(fleet: &Option<FleetData>, key: &str) -> String {
             } else {
                 r.name.as_str()
             };
-            format!("路线: {name} ({} 点)", r.points.len())
+            format!("Route: {name} ({} pts)", r.points.len())
         }
-        None => "路线: -".to_owned(),
+        None => "Route: -".to_owned(),
     }
 }
 
+#[allow(dead_code)] // guard-start/stop API 仍在, UI 已移除
 fn guard_status(fleet: &Option<FleetData>, key: &str) -> String {
     match find_guard(fleet, key) {
         Some(g) => format!(
-            "守卫: {} · taps {}",
-            if g.running { "运行中" } else { "已停止" },
+            "Guard: {} · taps {}",
+            if g.running { "running" } else { "stopped" },
             g.taps
         ),
-        None => "守卫: 未启用".to_owned(),
+        None => "Guard: off".to_owned(),
     }
 }
 
@@ -346,13 +331,13 @@ async fn get_fleet() -> Result<FleetData, String> {
     let resp = Request::get(&format!("{API}/api/fleet"))
         .send()
         .await
-        .map_err(|e| format!("连接 {API} 失败: {e}"))?;
+        .map_err(|e| format!("Cannot reach {API}: {e}"))?;
     let status = resp.status();
     let text = resp.text().await.map_err(|e| e.to_string())?;
     if !(200..300).contains(&status) {
         return Err(http_error(&text, status));
     }
-    serde_json::from_str(&text).map_err(|e| format!("解析 /api/fleet 失败: {e}"))
+    serde_json::from_str(&text).map_err(|e| format!("Failed to parse /api/fleet: {e}"))
 }
 
 /// POST → JSON。顶层含 `error` 键即失败 (M1 post_json 语义)。
@@ -389,7 +374,7 @@ async fn post_status(path: &str, body: String) -> Result<(u16, Value), String> {
         .map_err(|e| e.to_string())?
         .send()
         .await
-        .map_err(|e| format!("连接 {API} 失败: {e}"))?;
+        .map_err(|e| format!("Cannot reach {API}: {e}"))?;
     let status = resp.status();
     let text = resp.text().await.map_err(|e| e.to_string())?;
     match serde_json::from_str::<Value>(&text) {
@@ -397,7 +382,7 @@ async fn post_status(path: &str, body: String) -> Result<(u16, Value), String> {
         Err(e) => {
             if (200..300).contains(&status) {
                 let snippet: String = text.chars().take(200).collect();
-                Err(format!("响应解析失败: {e} (body: {snippet})"))
+                Err(format!("Failed to parse response: {e} (body: {snippet})"))
             } else {
                 Err(http_error(&text, status))
             }
@@ -410,7 +395,7 @@ async fn get_value(path: &str) -> Result<Value, String> {
     let resp = Request::get(&format!("{API}{path}"))
         .send()
         .await
-        .map_err(|e| format!("连接 {API} 失败: {e}"))?;
+        .map_err(|e| format!("Cannot reach {API}: {e}"))?;
     let status = resp.status();
     let text = resp.text().await.map_err(|e| e.to_string())?;
     if !(200..300).contains(&status) {
@@ -476,7 +461,7 @@ fn run_session_action(
     });
 }
 
-#[allow(clippy::too_many_arguments)] // 同 run_session_action
+#[allow(dead_code, clippy::too_many_arguments)] // guard-start/stop API 仍在, UI 已移除
 fn run_guard_action(
     key: String,
     suffix: &'static str,
@@ -497,7 +482,7 @@ fn run_guard_action(
                     let detail = v
                         .get("detail")
                         .map(cell)
-                        .unwrap_or_else(|| "守卫操作未成功".to_owned());
+                        .unwrap_or_else(|| "Guard action did not succeed".to_owned());
                     card_error.set(Some(detail));
                 } else {
                     card_error.set(None);
@@ -588,11 +573,11 @@ fn run_pipeline(
                 let message = value
                     .get("error")
                     .map(cell)
-                    .unwrap_or_else(|| "该操作需要确认, 是否继续?".to_owned());
+                    .unwrap_or_else(|| "This action needs confirmation — continue?".to_owned());
                 let confirmed = web_sys::window()
                     .map(|window| {
                         window
-                            .confirm_with_message(&format!("{message}\n\n确认继续?"))
+                            .confirm_with_message(&format!("{message}\n\nContinue?"))
                             .unwrap_or(false)
                     })
                     .unwrap_or(false);
@@ -616,7 +601,7 @@ fn run_pipeline(
                             parsed
                                 .error
                                 .or_else(|| error_text(&value))
-                                .unwrap_or_else(|| "流水线未成功".to_owned()),
+                                .unwrap_or_else(|| "Pipeline did not succeed".to_owned()),
                         ));
                     } else {
                         card_error.set(None);
@@ -648,7 +633,7 @@ fn fetch_device_log(
         match get_value(&format!("/api/fleet/{key}/device-log?lines=40")).await {
             Ok(value) => match serde_json::from_value::<DeviceLog>(value) {
                 Ok(parsed) => log.set(Some(parsed)),
-                Err(e) => error.set(Some(format!("device-log 响应解析失败: {e}"))),
+                Err(e) => error.set(Some(format!("Failed to parse device-log response: {e}"))),
             },
             Err(e) => error.set(Some(e)),
         }
@@ -759,16 +744,16 @@ fn init_map_when_ready(
     attempt: u32,
 ) {
     let Some(window) = web_sys::window() else {
-        map_error.set(Some("无 window, 无法初始化地图".to_owned()));
+        map_error.set(Some("No window — cannot init map".to_owned()));
         return;
     };
     let Some(document) = window.document() else {
-        map_error.set(Some("无 document, 无法初始化地图".to_owned()));
+        map_error.set(Some("No document — cannot init map".to_owned()));
         return;
     };
     if document.get_element_by_id(&div_id).is_none() {
         if attempt >= 120 {
-            map_error.set(Some("地图容器未挂载, 请刷新页面重试".to_owned()));
+            map_error.set(Some("Map container not mounted — refresh and retry".to_owned()));
             return;
         }
         let retry_id = div_id.clone();
@@ -846,7 +831,7 @@ fn init_map_when_ready(
     .into_js_value();
 
     let tile_fallback = Closure::<dyn Fn(String)>::new(move |_theme: String| {
-        tile_note.set(Some("深色底图不可用, 已回退浅色 OSM".to_owned()));
+        tile_note.set(Some("Dark basemap unavailable — fell back to light OSM".to_owned()));
     })
     .into_js_value();
 
@@ -874,7 +859,7 @@ fn init_map_when_ready(
     match map_function("init") {
         Ok((api, init)) => match init.apply(&api, &args) {
             Ok(value) if value.as_bool() == Some(false) => {
-                map_error.set(Some("地图容器未找到".to_owned()));
+                map_error.set(Some("Map container not found".to_owned()));
             }
             Ok(_) => {
                 map_error.set(None);
@@ -968,7 +953,7 @@ fn App() -> impl IntoView {
             f.as_ref()
                 .and_then(|f| f.active.clone())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "无活动会话".to_owned())
+                .unwrap_or_else(|| "no active session".to_owned())
         })
     });
     let active_present = Signal::derive(move || {
@@ -997,7 +982,7 @@ fn App() -> impl IntoView {
 
     view! {
         <main class="app-shell">
-            <Title text="runst — fleet 控制台" />
+            <Title text="runst — fleet console" />
 
             <header class="topbar">
                 <div class="brand" data-testid="brand">
@@ -1017,7 +1002,7 @@ fn App() -> impl IntoView {
                     <span class="status-dot" class:online=move || active_present.get()></span>
                     <span class="muted">"active: " {move || active_text.get()}</span>
                     <span class="muted small">
-                        {move || format!("{} 会话 · 每 2s 刷新", session_count.get())}
+                        {move || format!("{} sessions · 2s refresh", session_count.get())}
                     </span>
                 </div>
                 <div class="topbar-actions">
@@ -1035,37 +1020,52 @@ fn App() -> impl IntoView {
                                 })
                         }
                     >
-                        {move || if theme.get() == "dark" { "☀ 浅色" } else { "☾ 深色" }}
+                        <Show
+                            when=move || theme.get() == "dark"
+                            fallback=move || view! {
+                                <svg class="ui-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+                                </svg>
+                                <span>"Dark"</span>
+                            }
+                        >
+                            <svg class="ui-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <circle cx="12" cy="12" r="4" />
+                                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+                            </svg>
+                            <span>"Light"</span>
+                        </Show>
                     </button>
                     <button
                         class="secondary"
                         data-testid="open-registry"
                         on:click=move |_| registry_open.set(true)
                     >
-                        "登记表"
+                        "Registry"
                     </button>
                 </div>
             </header>
 
             <Show when=move || fleet_error.get().is_some()>
                 <p class="banner err" data-testid="fleet-error">
-                    "后端不可达: " {move || fleet_error.get().unwrap_or_default()}
-                    " — 保留上次数据, 每 2s 重试"
+                    "Backend unreachable: " {move || fleet_error.get().unwrap_or_default()}
+                    " — showing last data, retrying every 2s"
                 </p>
             </Show>
             <Show when=move || fleet.get().is_none() && fleet_error.get().is_none()>
-                <p class="muted" data-testid="loading">"加载 fleet…"</p>
+                <p class="muted" data-testid="loading">"Loading fleet…"</p>
             </Show>
 
             <div class="workspace">
                 <aside class="rail">
                     <section class="rail-section">
                         <div class="rail-head">
-                            <h2>"会话 (" {move || session_count.get()} ")"</h2>
+                            <h2>"Sessions"</h2>
+                            <span class="rail-count">{move || session_count.get()}</span>
                         </div>
                         <Show when=move || session_count.get() == 0>
-                            <p class="muted small" data-testid="no-session">
-                                "无会话 — 在下方发现设备处连接"
+                            <p class="rail-empty muted small" data-testid="no-session">
+                                "No sessions — connect a device below"
                             </p>
                         </Show>
                         <div class="session-list">
@@ -1085,10 +1085,13 @@ fn App() -> impl IntoView {
 
                     <section class="rail-section">
                         <div class="rail-head">
-                            <h2>"发现设备"</h2>
+                            <h2>"Discovered devices"</h2>
+                            <span class="rail-count">
+                                {move || fleet.with(|f| dedupe_devices(f.as_ref()).len())}
+                            </span>
                         </div>
                         <Show when=move || discovered_empty.get()>
-                            <p class="muted small">"未发现设备 (检查 adb 与后端发现状态)"</p>
+                            <p class="rail-empty muted small">"No devices found (check adb / backend discovery)"</p>
                         </Show>
                         <div class="device-list">
                             <For
@@ -1105,16 +1108,19 @@ fn App() -> impl IntoView {
 
                     <section class="rail-section">
                         <div class="rail-head">
-                            <h2>"WiFi 无线调试"</h2>
+                            <h2>"WiFi debugging"</h2>
+                            <span class="rail-count">
+                                {move || fleet.with(|f| dedupe_wifi(f.as_ref()).len())}
+                            </span>
                         </div>
-                            <Show
-                                when=move || fleet.with(|f| f.as_ref().map(|f| !f.wifi.is_empty()).unwrap_or(false))
-                                fallback=move || view! {
-                                    <p class="muted small">
-                                        "无待配对/直连服务 — 设备直连入口已并入上方设备列表"
-                                    </p>
-                                }
-                            >
+                        <Show
+                            when=move || fleet.with(|f| f.as_ref().map(|f| !f.wifi.is_empty()).unwrap_or(false))
+                            fallback=move || view! {
+                                <p class="rail-empty muted small">
+                                    "No pairing/direct services — direct-connect lives in the device list above"
+                                </p>
+                            }
+                        >
                             <div class="device-list">
                                 <For
                                     each=move || fleet.with(|f| dedupe_wifi(f.as_ref()))
@@ -1153,7 +1159,7 @@ fn App() -> impl IntoView {
                     <Show when=move || selected_key.get().is_none()>
                         <div class="card detail-empty" data-testid="detail-empty">
                             <p class="muted">
-                                "未选择会话 — 在左侧连接设备后选择；也可先在地图编辑路线草稿。"
+                                "No session selected — connect a device on the left, or start editing a route draft on the map."
                             </p>
                         </div>
                     </Show>
@@ -1168,13 +1174,13 @@ fn App() -> impl IntoView {
                 >
                     <div class="modal" on:click=|ev: leptos::ev::MouseEvent| ev.stop_propagation()>
                         <div class="modal-head">
-                            <h2>"登记设备"</h2>
+                            <h2>"Device registry"</h2>
                             <button
                                 class="secondary"
                                 data-testid="close-registry"
                                 on:click=move |_| registry_open.set(false)
                             >
-                                "关闭"
+                                "Close"
                             </button>
                         </div>
                         <RegistryEditor fleet=fleet fleet_error=fleet_error />
@@ -1183,7 +1189,7 @@ fn App() -> impl IntoView {
             </Show>
 
             <footer class="muted small">
-                "数据源: 127.0.0.1:8820/api/fleet"
+                "Data source: 127.0.0.1:8820/api/fleet"
             </footer>
         </main>
     }
@@ -1197,6 +1203,7 @@ fn SessionTile(
     selected_key: RwSignal<Option<String>>,
 ) -> impl IntoView {
     let key_for_state = session_key.clone();
+    let key_for_conn = session_key.clone();
     let key_for_metrics = session_key.clone();
     let key_for_selected = session_key.clone();
     let key_for_click = session_key.clone();
@@ -1208,6 +1215,13 @@ fn SessionTile(
                 .unwrap_or_else(|| "unknown".to_owned())
         })
     });
+    let connected = Signal::derive(move || {
+        fleet.with(|data| {
+            find_session(data, &key_for_conn)
+                .map(|session| session.status.connected)
+                .unwrap_or(false)
+        })
+    });
     let playing = Signal::derive(move || state.get() == "playing");
     let paused = Signal::derive(move || state.get() == "paused");
     let selected =
@@ -1217,16 +1231,22 @@ fn SessionTile(
             let Some(session) = find_session(data, &key_for_metrics) else {
                 return "-".to_owned();
             };
-            format!(
-                "{:.0} m · {}",
-                session.status.distance_m,
-                session.status.state.clone()
-            )
+            let route_name = session
+                .status
+                .route
+                .as_ref()
+                .map(|r| r.name.trim())
+                .filter(|name| !name.is_empty());
+            match route_name {
+                Some(name) => format!("{:.0} m · {name}", session.status.distance_m),
+                None => format!("{:.0} m", session.status.distance_m),
+            }
         })
     });
 
     view! {
         <button
+            type="button"
             class="session-tile"
             class:selected=move || selected.get()
             data-testid="session-tile"
@@ -1235,14 +1255,21 @@ fn SessionTile(
         >
             <span
                 class="status-dot"
+                class:online=move || connected.get() && !playing.get() && !paused.get()
                 class:playing=move || playing.get()
                 class:paused=move || paused.get()
             ></span>
             <span class="session-tile-main">
                 <span class="session-key mono">{session_key.clone()}</span>
-                <span class="muted small">{move || metrics.get()}</span>
+                <span class="session-tile-meta muted small">{move || metrics.get()}</span>
             </span>
-            <span class="badge" class:playing=move || playing.get()>{move || state.get()}</span>
+            <span
+                class="badge"
+                class:playing=move || playing.get()
+                class:paused=move || paused.get()
+            >
+                {move || state.get()}
+            </span>
         </button>
     }
 }
@@ -1259,6 +1286,10 @@ fn SessionCard(
     let card_error = RwSignal::new(None::<String>);
     let card_note = RwSignal::new(None::<String>);
     let face_filename = RwSignal::new(None::<String>);
+    let face_preview = RwSignal::new(None::<String>);
+    let face_size_text = RwSignal::new(None::<String>);
+    let face_modal_open = RwSignal::new(false);
+    let face_input_ref = NodeRef::<leptos::html::Input>::new();
     let busy = RwSignal::new(false);
     let pipeline_steps = RwSignal::new(Vec::<StepInfo>::new());
     let log_open = RwSignal::new(false);
@@ -1285,21 +1316,50 @@ fn SessionCard(
     let is_playing = Signal::derive(move || state.get() == "playing");
     let is_paused = Signal::derive(move || state.get() == "paused");
     let is_bad = Signal::derive(move || matches!(state.get().as_str(), "error" | "stopped"));
-    // 运行参数 (配速/波动/循环/种子) — 初始值取会话当前 settings。
+    // 运行参数 — 计数器持有内部单位: 配速=秒/km, 间隔/摆动=十分之一。
     let initial_settings = fleet.with_untracked(|data| {
         find_session(data, &session_key)
             .map(|session| session.status.settings.clone().normalized())
             .unwrap_or_default()
             .normalized()
     });
-    let (pace, set_pace) = signal(pace_from_speed(initial_settings.speed_kmh));
-    let (interval, set_interval) = signal(format!("{}", initial_settings.interval));
-    let (variation_pct, set_variation_pct) =
-        signal(format!("{}", initial_settings.speed_variation_pct));
-    let (lateral, set_lateral) = signal(format!("{}", initial_settings.lateral_variation_m));
-    let (period, set_period) = signal(format!("{}", initial_settings.variation_period));
-    let (seed, set_seed) = signal(format!("{}", initial_settings.random_seed));
-    let (loop_route, set_loop_route) = signal(initial_settings.loop_);
+    let pace_seconds = RwSignal::new(
+        ((3600.0 / initial_settings.speed_kmh).round().max(1.0) as u64).clamp(61, 3600),
+    );
+    let interval_tenths =
+        RwSignal::new(((initial_settings.interval * 10.0).round() as u64).clamp(1, 100));
+    let variation_pct =
+        RwSignal::new((initial_settings.speed_variation_pct.round() as u64).clamp(0, 80));
+    let lateral_tenths =
+        RwSignal::new(((initial_settings.lateral_variation_m * 10.0).round() as u64).clamp(0, 200));
+    let period_s = RwSignal::new((initial_settings.variation_period.round() as u64).clamp(2, 120));
+    let seed = RwSignal::new(initial_settings.random_seed.min(2_147_483_647));
+    let loop_route = RwSignal::new(initial_settings.loop_);
+    let height_cm = RwSignal::new(stored_height().parse::<u64>().unwrap_or(175).clamp(100, 250));
+    // 身高变化即持久化 (原 CadenceCalculator 的 on:change 语义)。
+    Effect::new(move |_| store_height(&height_cm.get().to_string()));
+    // 步频估算: 速度来自配速、摆动来自参数区 — 单一数据源, 不再有第二份 sway/speed。
+    let cadence_calc = Memo::new(move |_| {
+        let speed_kmh = 3600.0 / pace_seconds.get() as f64;
+        let lateral = lateral_tenths.get() as f64 / 10.0;
+        let height = height_cm.get() as f64;
+        if !(speed_kmh.is_finite() && speed_kmh > 0.0)
+            || !lateral.is_finite()
+            || !height.is_finite()
+            || lateral < 0.0
+            || height <= 0.0
+        {
+            return None;
+        }
+        let raw = speed_kmh * 1000.0 / 60.0 / (height / 100.0) * (1.0 + lateral / 50.0);
+        if !raw.is_finite() {
+            return None;
+        }
+        let cadence = raw.round().clamp(80.0, 220.0);
+        let stride = speed_kmh * 1000.0 / 60.0 / cadence;
+        Some((cadence as u32, stride))
+    });
+    let (manual_cadence, set_manual_cadence) = signal(String::new());
     let settings_applying = RwSignal::new(false);
     let udid_text = Signal::derive({
         let key = session_key.clone();
@@ -1311,9 +1371,55 @@ fn SessionCard(
             })
         }
     });
-    let metrics_text = Signal::derive({
+    let pos_text = Signal::derive({
         let key = session_key.clone();
-        move || fleet.with(|f| session_metrics(f, &key))
+        move || {
+            fleet.with(|f| {
+                find_session(f, &key)
+                    .and_then(|s| s.status.current.as_ref())
+                    .map(|p| format!("{:.6}, {:.6}", p.lat, p.lng))
+                    .unwrap_or_else(|| "-".to_owned())
+            })
+        }
+    });
+    let dist_text = Signal::derive({
+        let key = session_key.clone();
+        move || {
+            fleet.with(|f| match find_session(f, &key) {
+                Some(s) => format!("{:.0} / {:.0} m", s.status.distance_m, s.status.total_m),
+                None => "-".to_owned(),
+            })
+        }
+    });
+    let time_text = Signal::derive({
+        let key = session_key.clone();
+        move || {
+            fleet.with(|f| {
+                find_session(f, &key)
+                    .map(|s| fmt_elapsed(s.status.elapsed_s))
+                    .unwrap_or_else(|| "-".to_owned())
+            })
+        }
+    });
+    let laps_text = Signal::derive({
+        let key = session_key.clone();
+        move || {
+            fleet.with(|f| {
+                find_session(f, &key)
+                    .map(|s| s.status.laps.to_string())
+                    .unwrap_or_else(|| "-".to_owned())
+            })
+        }
+    });
+    let speed_text = Signal::derive({
+        let key = session_key.clone();
+        move || {
+            fleet.with(|f| {
+                find_session(f, &key)
+                    .map(|s| format!("{:.2} km/h", s.status.speed_kmh))
+                    .unwrap_or_else(|| "-".to_owned())
+            })
+        }
     });
     let route_text = Signal::derive({
         let key = session_key.clone();
@@ -1323,26 +1429,13 @@ fn SessionCard(
         let key = session_key.clone();
         move || fleet.with(|f| find_session(f, &key).and_then(|s| s.status.error.clone()))
     });
-    let guard_text = Signal::derive({
-        let key = session_key.clone();
-        move || fleet.with(|f| guard_status(f, &key))
-    });
-    let guard_running = Signal::derive({
-        let key = session_key.clone();
-        move || fleet.with(|f| find_guard(f, &key).is_some_and(|g| g.running))
-    });
-    let guard_tail = Signal::derive({
-        let key = session_key.clone();
-        move || fleet.with(|f| find_guard(f, &key).and_then(|g| g.last_log_tail.clone()))
-    });
-
     let do_pause = {
         let key = session_key.clone();
         move |_| {
             run_session_action(
                 key.clone(),
                 "pause",
-                "已暂停 — 可改参数后继续",
+                "Paused — adjust parameters, then resume",
                 busy,
                 card_error,
                 card_note,
@@ -1357,37 +1450,7 @@ fn SessionCard(
             run_session_action(
                 key.clone(),
                 "disconnect",
-                "已断开 — 注入已清理",
-                busy,
-                card_error,
-                card_note,
-                fleet,
-                fleet_error,
-            )
-        }
-    };
-    let do_guard_start = {
-        let key = session_key.clone();
-        move |_| {
-            run_guard_action(
-                key.clone(),
-                "guard-start",
-                "人脸守卫已开启 ✓",
-                busy,
-                card_error,
-                card_note,
-                fleet,
-                fleet_error,
-            )
-        }
-    };
-    let do_guard_stop = {
-        let key = session_key.clone();
-        move |_| {
-            run_guard_action(
-                key.clone(),
-                "guard-stop",
-                "人脸守卫已停止",
+                "Disconnected — injection cleaned up",
                 busy,
                 card_error,
                 card_note,
@@ -1439,66 +1502,37 @@ fn SessionCard(
         fetch_device_log(key_sv.get_value(), log_busy, device_log, log_error);
     };
 
-    // 运行参数: 配速(分:秒/km)+波动/循环/种子, 整包 POST /settings。
+    // 运行参数: 配速(秒/km)+波动/循环/种子, 整包 POST /settings。
     // 后端在 playing 时锁定改参；播放中应用时由 UI 自动 pause → settings → start。
     let do_apply_settings = {
         let key = session_key.clone();
         move |_| {
             let was_playing = is_playing.get_untracked();
-            let pace_text = pace.get_untracked();
-            let Some(seconds_per_km) = parse_pace(&pace_text) else {
-                card_error.set(Some("配速格式应为 分:秒/公里 (例如 5:30)".to_owned()));
-                return;
-            };
+            let seconds_per_km = pace_seconds.get_untracked() as f64;
             let speed_kmh = 3600.0 / seconds_per_km;
             if !(1.0..=45.0).contains(&speed_kmh) {
                 card_error.set(Some(
-                    "配速超出合理范围 (1-45 km/h，即 4:00..60:00/km)".to_owned(),
+                    "Pace out of range (1-45 km/h, i.e. 4:00..60:00 per km)".to_owned(),
                 ));
                 return;
             }
-            let number = |text: String, min: f64, max: f64, label: &str| -> Option<f64> {
-                text.trim()
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|value| value.is_finite() && *value >= min && *value <= max)
-                    .or_else(|| {
-                        card_error.set(Some(format!("{label} 需在 {min}..{max}")));
-                        None
-                    })
-            };
-            let Some(interval) = number(interval.get_untracked(), 0.1, 10.0, "发送间隔") else {
-                return;
-            };
-            let Some(variation_pct) = number(variation_pct.get_untracked(), 0.0, 80.0, "速度波动")
-            else {
-                return;
-            };
-            let Some(lateral_m) = number(lateral.get_untracked(), 0.0, 20.0, "横向摆动") else {
-                return;
-            };
-            let Some(period_s) = number(period.get_untracked(), 2.0, 120.0, "波动周期") else {
-                return;
-            };
-            let seed_value = match seed.get_untracked().trim().parse::<u64>() {
-                Ok(value) if value <= 2_147_483_647 => value,
-                _ => {
-                    card_error.set(Some("随机种子需为 0..2147483647".to_owned()));
-                    return;
-                }
-            };
+            let interval = interval_tenths.get_untracked() as f64 / 10.0;
+            let variation_value = variation_pct.get_untracked() as f64;
+            let lateral_m = lateral_tenths.get_untracked() as f64 / 10.0;
+            let period_value = period_s.get_untracked() as f64;
+            let seed_value = seed.get_untracked();
             let loop_value = loop_route.get_untracked();
             let body = json!({
                 "speed_kmh": speed_kmh,
                 "interval": interval,
-                "speed_variation_pct": variation_pct,
+                "speed_variation_pct": variation_value,
                 "lateral_variation_m": lateral_m,
-                "variation_period": period_s,
+                "variation_period": period_value,
                 "loop": loop_value,
                 "random_seed": seed_value,
             })
             .to_string();
-            let display = pace_text.trim().to_owned();
+            let display = format!("{}:{:02}", seconds_per_km as u64 / 60, seconds_per_km as u64 % 60);
             let key = key.clone();
             settings_applying.set(true);
             card_error.set(None);
@@ -1509,23 +1543,23 @@ fn SessionCard(
                         post_value(&format!("/api/fleet/{key}/pause"), "{}".to_owned()).await
                 {
                     settings_applying.set(false);
-                    card_error.set(Some(format!("暂停失败，参数未应用: {error}")));
+                    card_error.set(Some(format!("Pause failed — settings not applied: {error}")));
                     return;
                 }
                 let result = post_value(&format!("/api/fleet/{key}/settings"), body).await;
                 match result {
                     Ok(_) => {
                         let mut message =
-                            format!("参数已应用: 配速 {display}/km ({speed_kmh:.2} km/h)");
+                            format!("Settings applied: pace {display}/km ({speed_kmh:.2} km/h)");
                         if was_playing {
                             match post_value(&format!("/api/fleet/{key}/start"), "{}".to_owned())
                                 .await
                             {
-                                Ok(_) => message.push_str("，已继续跑步"),
+                                Ok(_) => message.push_str(", resumed run"),
                                 Err(error) => {
-                                    message.push_str("，续跑失败");
+                                    message.push_str(", failed to resume");
                                     card_error
-                                        .set(Some(format!("参数已应用，但续跑失败: {error}")));
+                                        .set(Some(format!("Settings applied, but resume failed: {error}")));
                                 }
                             }
                         }
@@ -1548,6 +1582,50 @@ fn SessionCard(
         }
     };
 
+    // 步频应用: 手动值优先, 否则用估算 — POST /step-cadence (独立于整包 settings)。
+    let do_apply_cadence = {
+        let key = session_key.clone();
+        move |_| {
+            let manual_text = manual_cadence.get_untracked().trim().to_owned();
+            let cadence_body = if let Ok(value) = manual_text.parse::<i64>() {
+                Some(json!({ "cadence": value }).to_string())
+            } else if let Ok(value) = manual_text.parse::<f64>() {
+                Some(json!({ "cadence": value }).to_string())
+            } else {
+                cadence_calc.get_untracked().map(|(cadence, _)| json!({ "cadence": cadence }).to_string())
+            };
+            let Some(body) = cadence_body else {
+                card_error.set(Some("Cadence must be a number".to_owned()));
+                return;
+            };
+            let display = if manual_text.is_empty() {
+                cadence_calc
+                    .get_untracked()
+                    .map(|(cadence, _)| cadence.to_string())
+                    .unwrap_or_default()
+            } else {
+                manual_text
+            };
+            let key = key.clone();
+            busy.set(true);
+            card_error.set(None);
+            spawn_local(async move {
+                match post_value(&format!("/api/fleet/{key}/step-cadence"), body).await {
+                    Ok(_) => {
+                        busy.set(false);
+                        card_error.set(None);
+                        card_note.set(Some(format!("Cadence applied: {display} steps/min")));
+                        refresh_fleet(fleet, fleet_error);
+                    }
+                    Err(e) => {
+                        busy.set(false);
+                        card_error.set(Some(e));
+                    }
+                }
+            });
+        }
+    };
+
     let on_face = {
         let key = session_key.clone();
         move |ev: leptos::ev::Event| {
@@ -1561,7 +1639,19 @@ fn SessionCard(
                 return;
             };
             let file_name = file.name();
-            // 清空原生 input 允许重复选择同一文件; 已选文件名由 .file-name 展示。
+            let file_mime = {
+                let raw = file.type_();
+                if raw.starts_with("image/") {
+                    raw
+                } else if file_name.to_ascii_lowercase().ends_with(".jpg")
+                    || file_name.to_ascii_lowercase().ends_with(".jpeg")
+                {
+                    "image/jpeg".to_owned()
+                } else {
+                    "image/png".to_owned()
+                }
+            };
+            // 清空原生 input 允许重复选择同一文件; 已选文件名与缩略图由预览胶囊展示。
             input.set_value("");
             face_filename.set(Some(file_name.clone()));
             let note_name = file_name.clone();
@@ -1573,15 +1663,22 @@ fn SessionCard(
                 let outcome: Result<String, String> = async {
                     let buffer = JsFuture::from(file.array_buffer())
                         .await
-                        .map_err(|e| format!("读取图片失败: {e:?}"))?;
+                        .map_err(|e| format!("Failed to read image: {e:?}"))?;
                     let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
-                    let body = json!({"filename": file_name, "data_b64": b64(&bytes)}).to_string();
+                    let size_label = if bytes.len() >= 1024 * 1024 {
+                        format!("{:.1} MB", bytes.len() as f64 / (1024.0 * 1024.0))
+                    } else {
+                        format!("{} KB", (bytes.len() / 1024).max(1))
+                    };
+                    let encoded = b64(&bytes);
+                    face_preview.set(Some(format!("data:{file_mime};base64,{encoded}")));
+                    face_size_text.set(Some(size_label));
+                    let body = json!({"filename": file_name, "data_b64": encoded}).to_string();
                     let value = post_value(&format!("/api/fleet/{key}/face"), body).await?;
                     let linked = value.get("registry_linked").and_then(Value::as_bool);
                     Ok(match linked {
-                        Some(false) => "已推送设备 (本次跑步生效)；登记表未关联 — 建议重新接入后再传一次以持久化"
-                            .to_owned(),
-                        _ => format!("已上传人脸图 {note_name}"),
+                        Some(false) => "Pushed to device (applies to this run); registry not linked — re-onboard and upload again to persist".to_owned(),
+                        _ => format!("Uploaded face image {note_name}"),
                     })
                 }
                 .await;
@@ -1614,180 +1711,264 @@ fn SessionCard(
                     }}
                 </span>
                 <span class="muted">
-                    {move || if connected.get() { "已连接" } else { "未连接" }}
+                    {move || if connected.get() { "Connected" } else { "Offline" }}
                 </span>
-                <span class="muted">"udid: " {move || udid_text.get()}</span>
+                <span class="muted card-head-meta">"udid: " {move || udid_text.get()}</span>
             </div>
 
-            <p>{move || metrics_text.get()}</p>
-
-            <div class="quick-pace" data-testid="quick-pace-row">
-                <strong>"配速"</strong>
-                <input
-                    type="text"
-                    placeholder="5:30"
-                    data-testid="quick-pace"
-                    bind:value=(pace, set_pace)
-                />
-                <span class="muted small">
-                    {move || {
-                        parse_pace(&pace.get())
-                            .map(|seconds| format!("≈ {:.2} km/h", 3600.0 / seconds))
-                            .unwrap_or_else(|| "格式: 5:30".to_owned())
-                    }}
-                </span>
-                <button
-                    class="primary"
-                    data-testid="quick-apply-settings"
-                    on:click=do_apply_settings.clone()
-                    disabled=move || busy.get() || settings_applying.get()
-                >
-                    {move || if settings_applying.get() { "应用中…" } else { "应用配速" }}
-                </button>
-                <span class="muted small">"播放中自动暂停并续跑"</span>
+            <div class="stats-row">
+                <div class="stat">
+                    <span class="stat-label">"Pos"</span>
+                    <span class="stat-value mono">{move || pos_text.get()}</span>
+                </div>
+                <div class="stat">
+                    <span class="stat-label">"Dist"</span>
+                    <span class="stat-value mono">{move || dist_text.get()}</span>
+                </div>
+                <div class="stat">
+                    <span class="stat-label">"Time"</span>
+                    <span class="stat-value mono">{move || time_text.get()}</span>
+                </div>
+                <div class="stat">
+                    <span class="stat-label">"Laps"</span>
+                    <span class="stat-value mono">{move || laps_text.get()}</span>
+                </div>
+                <div class="stat">
+                    <span class="stat-label">"Speed"</span>
+                    <span class="stat-value mono">{move || speed_text.get()}</span>
+                </div>
             </div>
 
             <p class="muted">{move || route_text.get()}</p>
 
             <Show when=move || session_error.get().is_some()>
-                <p class="err">"会话错误: " {move || session_error.get().unwrap_or_default()}</p>
+                <p class="err">"Session error: " {move || session_error.get().unwrap_or_default()}</p>
             </Show>
 
             <div class="controls">
-                <button
-                    class="primary"
-                    data-testid="btn-run"
-                    on:click=do_pipeline_run
-                    disabled=move || busy.get()
-                    title="POST /api/fleet/{key}/run (409 时询问确认)"
-                >
-                    "⚡ 一键开跑"
-                </button>
-                <button
-                    data-testid="btn-pause"
-                    on:click=do_pause
-                    disabled=move || busy.get() || !is_playing.get()
-                >
-                    "暂停"
-                </button>
-                <button
-                    class="danger"
-                    data-testid="btn-stop-pipeline"
-                    on:click=do_pipeline_stop
-                    disabled=move || busy.get()
-                    title="POST /api/fleet/{key}/stop-pipeline (409 时询问确认)"
-                >
-                    "⏹ 一键停止"
-                </button>
-                <button
-                    class="danger"
-                    data-testid="btn-disconnect"
-                    on:click=do_disconnect
-                    disabled=move || busy.get()
-                >
-                    "断开"
-                </button>
-                <Show when=move || busy.get()>
-                    <span class="muted small">"处理中…"</span>
-                </Show>
+                <div class="controls-group">
+                    <button
+                        class="primary"
+                        data-testid="btn-run"
+                        on:click=do_pipeline_run
+                        disabled=move || busy.get()
+                        title="POST /api/fleet/{key}/run (asks for confirmation on 409)"
+                    >
+                        <svg class="ui-ico" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                            <polygon points="6 3 20 12 6 21 6 3" />
+                        </svg>
+                        <span>"Run"</span>
+                    </button>
+                    <button
+                        data-testid="btn-pause"
+                        on:click=do_pause
+                        disabled=move || busy.get() || !is_playing.get()
+                    >
+                        "Pause"
+                    </button>
+                    <button
+                        class="danger"
+                        data-testid="btn-stop-pipeline"
+                        on:click=do_pipeline_stop
+                        disabled=move || busy.get()
+                        title="POST /api/fleet/{key}/stop-pipeline (asks for confirmation on 409)"
+                    >
+                        <svg class="ui-ico" width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                            <rect x="4" y="4" width="16" height="16" rx="2.5" />
+                        </svg>
+                        <span>"Stop"</span>
+                    </button>
+                    <button
+                        class="danger"
+                        data-testid="btn-disconnect"
+                        on:click=do_disconnect
+                        disabled=move || busy.get()
+                    >
+                        "Disconnect"
+                    </button>
+                    <Show when=move || busy.get()>
+                        <span class="muted small">"Working…"</span>
+                    </Show>
+                </div>
+                <div class="controls-group controls-util">
+                    <button
+                        class="secondary"
+                        data-testid="edit-in-map"
+                        on:click=move |_| {
+                            map_editing.set(true);
+                            if let Some(element) = web_sys::window()
+                                .and_then(|window| window.document())
+                                .and_then(|document| document.get_element_by_id("runst-map-main"))
+                            {
+                                element.scroll_into_view();
+                            }
+                        }
+                        disabled=move || busy.get()
+                    >
+                        "Edit on map"
+                    </button>
+                    <button
+                        class="secondary"
+                        data-testid="btn-log"
+                        on:click=toggle_log
+                        disabled=move || busy.get()
+                    >
+                        "View log"
+                    </button>
+                    <label class="file-button" data-testid="face-label">
+                        <svg class="ui-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
+                            <circle cx="9" cy="9" r="2" />
+                            <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+                        </svg>
+                        <span>"Upload face image"</span>
+                        <input
+                            class="visually-hidden"
+                            node_ref=face_input_ref
+                            data-testid="face-input"
+                            type="file"
+                            accept="image/png,image/jpeg"
+                            on:click=move |ev: leptos::ev::MouseEvent| {
+                                if let Some(input) = ev
+                                    .target()
+                                    .and_then(|target| target.dyn_into::<web_sys::HtmlInputElement>().ok())
+                                {
+                                    input.set_value("");
+                                }
+                            }
+                            on:change=on_face
+                        />
+                    </label>
+                    <Show when=move || face_filename.get().is_some()>
+                        <div class="face-chip-wrap">
+                            <button
+                                type="button"
+                                class="face-preview-chip"
+                                data-testid="face-preview-trigger"
+                                title="Preview uploaded face image"
+                                on:click=move |_| {
+                                    if face_preview.get_untracked().is_some() {
+                                        face_modal_open.set(true);
+                                    }
+                                }
+                            >
+                                <Show when=move || face_preview.get().is_some()>
+                                    <img
+                                        class="face-thumb"
+                                        src=move || face_preview.get().unwrap_or_default()
+                                        alt="Face thumbnail"
+                                    />
+                                </Show>
+                                <span class="file-name muted small" data-testid="face-file-name">
+                                    {move || face_filename.get().unwrap_or_default()}
+                                </span>
+                            </button>
+                            <Show when=move || face_preview.get().is_some() && !face_modal_open.get()>
+                                <div class="face-hover-card" aria-hidden="true">
+                                    <img
+                                        class="face-hover-img"
+                                        src=move || face_preview.get().unwrap_or_default()
+                                        alt=""
+                                    />
+                                    <div class="face-hover-meta">
+                                        <span class="face-hover-name">
+                                            {move || face_filename.get().unwrap_or_default()}
+                                        </span>
+                                        <span class="muted small">
+                                            {move || face_size_text.get().unwrap_or_else(|| "Click to enlarge".to_owned())}
+                                        </span>
+                                    </div>
+                                </div>
+                            </Show>
+                        </div>
+                    </Show>
+                </div>
             </div>
 
-            <div class="controls">
-                <button
-                    class="secondary"
-                    data-testid="edit-in-map"
-                    on:click=move |_| {
-                        map_editing.set(true);
-                        if let Some(element) = web_sys::window()
-                            .and_then(|window| window.document())
-                            .and_then(|document| document.get_element_by_id("runst-map-main"))
-                        {
-                            element.scroll_into_view();
-                        }
-                    }
-                    disabled=move || busy.get()
+            <Show when=move || face_modal_open.get() && face_preview.get().is_some()>
+                <div
+                    class="modal-overlay"
+                    data-testid="face-preview-modal"
+                    on:click=move |_| face_modal_open.set(false)
                 >
-                    "在地图中编辑"
-                </button>
-                <button
-                    class="secondary"
-                    data-testid="btn-log"
-                    on:click=toggle_log
-                    disabled=move || busy.get()
-                >
-                    "查看日志"
-                </button>
-            </div>
+                    <div
+                        class="modal face-modal"
+                        on:click=|ev: leptos::ev::MouseEvent| ev.stop_propagation()
+                    >
+                        <div class="modal-head">
+                            <div class="face-modal-title">
+                                <h2>"Face image preview"</h2>
+                                <span class="muted small mono">
+                                    {move || {
+                                        let name = face_filename.get().unwrap_or_default();
+                                        match face_size_text.get() {
+                                            Some(sz) => format!("{name} · {sz}"),
+                                            None => name,
+                                        }
+                                    }}
+                                </span>
+                            </div>
+                            <button
+                                type="button"
+                                class="secondary"
+                                data-testid="face-preview-close"
+                                on:click=move |_| face_modal_open.set(false)
+                            >
+                                "Close"
+                            </button>
+                        </div>
+                        <div class="face-modal-stage">
+                            <img
+                                class="face-modal-img"
+                                src=move || face_preview.get().unwrap_or_default()
+                                alt="Uploaded face image preview"
+                            />
+                        </div>
+                        <div class="row face-modal-foot">
+                            <button
+                                type="button"
+                                class="secondary"
+                                on:click=move |_| {
+                                    face_modal_open.set(false);
+                                    if let Some(el) = face_input_ref.get() {
+                                        el.click();
+                                    }
+                                }
+                            >
+                                "Replace image"
+                            </button>
+                            <button
+                                type="button"
+                                class="primary"
+                                on:click=move |_| face_modal_open.set(false)
+                            >
+                                "Done"
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </Show>
 
             <Show when=move || !pipeline_steps.get().is_empty()>
                 <StepList steps=pipeline_steps extra_class="pipeline-steps" />
             </Show>
 
-            <div class="row file-row">
-                <label class="file-button" data-testid="face-label">
-                    "上传人脸图"
-                    <input
-                        class="visually-hidden"
-                        data-testid="face-input"
-                        type="file"
-                        accept="image/png,image/jpeg"
-                        on:click=move |ev: leptos::ev::MouseEvent| {
-                            if let Some(input) = ev
-                                .target()
-                                .and_then(|target| target.dyn_into::<web_sys::HtmlInputElement>().ok())
-                            {
-                                input.set_value("");
-                            }
-                        }
-                        on:change=on_face
-                    />
-                </label>
-                <Show when=move || face_filename.get().is_some()>
-                    <span class="file-name muted small" data-testid="face-file-name">
-                        {move || face_filename.get().unwrap_or_default()}
-                    </span>
-                </Show>
-            </div>
-
-            <div class="subcard">
-                <p class="muted">{move || guard_text.get()}</p>
-                <div class="controls">
-                    <button
-                        class="secondary"
-                        on:click=do_guard_start
-                        disabled=move || busy.get() || guard_running.get()
-                    >
-                        "开启守卫"
-                    </button>
-                    <button
-                        class="secondary"
-                        on:click=do_guard_stop
-                        disabled=move || busy.get() || !guard_running.get()
-                    >
-                        "停止守卫"
-                    </button>
-                </div>
-                <Show when=move || guard_tail.get().is_some()>
-                    <p class="muted small mono">{move || guard_tail.get().unwrap_or_default()}</p>
-                </Show>
-            </div>
-
             <Show when=move || log_open.get()>
                 <div class="subcard">
-                    <div class="row">
-                        <strong class="small">"设备日志"</strong>
+                    <div class="subcard-head">
+                        <strong>"Device log"</strong>
                         <span class="muted small">
                             {move || device_log.get().map(|l| cell(&l.channel)).unwrap_or_default()}
                         </span>
                         <button class="secondary" on:click=refresh_log disabled=move || log_busy.get()>
-                            "刷新"
+                            "Refresh"
                         </button>
                         <button class="secondary" on:click=move |_| log_open.set(false)>
-                            "关闭"
+                            "Close"
                         </button>
                     </div>
                     <Show when=move || log_busy.get()>
-                        <p class="muted small">"读取日志中…"</p>
+                        <p class="muted small">"Reading log…"</p>
                     </Show>
                     <Show when=move || log_error.get().is_some()>
                         <p class="err">{move || log_error.get().unwrap_or_default()}</p>
@@ -1801,56 +1982,162 @@ fn SessionCard(
             </Show>
 
             <div class="subcard" data-testid="settings-panel">
-                <div class="row">
-                    <strong>"运行参数"</strong>
-                    <span class="muted small">"波动 / 间隔 / 种子；配速在上方快捷行"</span>
-                </div>
-                <div class="row">
-                    <label>
-                        "发送间隔 s "
-                        <input type="text" bind:value=(interval, set_interval) />
-                    </label>
-                    <label>
-                        "速度波动 % "
-                        <input type="text" bind:value=(variation_pct, set_variation_pct) />
-                    </label>
-                    <label>
-                        "横向摆动 m "
-                        <input type="text" bind:value=(lateral, set_lateral) />
-                    </label>
-                    <label>
-                        "波动周期 s "
-                        <input type="text" bind:value=(period, set_period) />
-                    </label>
-                    <label>
-                        "随机种子 "
-                        <input type="text" bind:value=(seed, set_seed) />
-                    </label>
+                <div class="subcard-head">
+                    <strong>"Run parameters"</strong>
+                    <span class="muted small">"Pace, interval, sway, cadence — everything in one place"</span>
                     <label class="check">
-                        <input type="checkbox" bind:checked=(loop_route, set_loop_route) />
-                        "循环"
+                        <LiquidToggle
+                            checked=Signal::derive(move || loop_route.get())
+                            on_change=move |on| loop_route.set(on)
+                            testid="loop-toggle"
+                            label="Loop route"
+                        />
+                        "Loop"
                     </label>
                 </div>
-                <div class="row">
-                    <button
-                        class="primary"
-                        data-testid="apply-settings"
-                        on:click=do_apply_settings
-                        disabled=move || busy.get() || settings_applying.get()
-                    >
-                        {move || if settings_applying.get() { "应用中…" } else { "应用参数" }}
-                    </button>
-                    <Show when=move || is_playing.get()>
-                        <span class="muted small">"播放中应用会自动暂停并立即续跑"</span>
-                    </Show>
+                <div class="field-grid">
+                    <span class="field">
+                        <span class="field-label">"Pace min:sec"</span>
+                        <RollingCounter
+                            value=pace_seconds
+                            min=61
+                            max=3600
+                            cols=pace_cols()
+                            sep=":"
+                            sep_at=2
+                            step=1
+                            hold_step=10
+                            testid="quick-pace"
+                            label="Pace in minutes:seconds per km"
+                        />
+                    </span>
+                    <span class="field">
+                        <span class="field-label">"Interval s"</span>
+                        <RollingCounter
+                            value=interval_tenths
+                            min=1
+                            max=100
+                            cols=decimal_cols(2)
+                            sep="."
+                            sep_at=2
+                            step=1
+                            hold_step=10
+                            testid="interval-counter"
+                            label="Send interval in seconds"
+                        />
+                    </span>
+                    <span class="field">
+                        <span class="field-label">"Period s"</span>
+                        <RollingCounter
+                            value=period_s
+                            min=2
+                            max=120
+                            cols=int_cols(3)
+                            step=1
+                            hold_step=10
+                            testid="period-counter"
+                            label="Variation period in seconds"
+                        />
+                    </span>
+                    <span class="field">
+                        <span class="field-label">"Sway m"</span>
+                        <RollingCounter
+                            value=lateral_tenths
+                            min=0
+                            max=200
+                            cols=decimal_cols(2)
+                            sep="."
+                            sep_at=2
+                            step=1
+                            hold_step=10
+                            testid="sway-counter"
+                            label="Lateral sway in meters"
+                        />
+                    </span>
+                    <span class="field">
+                        <span class="field-label">"Seed"</span>
+                        <RollingCounter
+                            value=seed
+                            min=0
+                            max=2_147_483_647
+                            cols=int_cols(10)
+                            step=1
+                            hold_step=10
+                            testid="seed-counter"
+                            label="Random seed"
+                        />
+                    </span>
+                    <span class="field">
+                        <span class="field-label">"Height cm"</span>
+                        <RollingCounter
+                            value=height_cm
+                            min=100
+                            max=250
+                            cols=int_cols(3)
+                            step=1
+                            hold_step=10
+                            testid="height-counter"
+                            label="Body height in centimeters"
+                        />
+                    </span>
+                    <span class="field field-slider">
+                        <span class="field-label">"Variation %"</span>
+                        <WakeSlider
+                            value=variation_pct
+                            min=0
+                            max=80
+                            bars=28
+                            wake=60
+                            unit="%"
+                            testid="wake-slider"
+                            label="Speed variation percent"
+                        />
+                    </span>
+                </div>
+                <div class="row settings-footer">
+                    <div class="cadence-group">
+                        <span class="calc-result">
+                            {move || match cadence_calc.get() {
+                                Some((cadence, stride)) => {
+                                    format!("Estimate {cadence} steps/min · stride {stride:.2} m")
+                                }
+                                None => "—".to_owned(),
+                            }}
+                        </span>
+                        <input
+                            type="text"
+                            class="cadence-input"
+                            placeholder="custom steps/min"
+                            data-testid="manual-cadence"
+                            bind:value=(manual_cadence, set_manual_cadence)
+                        />
+                        <button
+                            class="secondary"
+                            data-testid="apply-cadence"
+                            on:click=do_apply_cadence
+                            disabled=move || busy.get()
+                        >
+                            "Apply cadence"
+                        </button>
+                        <Show when=move || busy.get()>
+                            <span class="muted small">"Writing…"</span>
+                        </Show>
+                    </div>
+                    <div class="settings-apply-group">
+                        <Show when=move || is_playing.get()>
+                            <span class="muted small">"Applying while playing pauses and resumes automatically"</span>
+                        </Show>
+                        <button
+                            class="primary"
+                            data-testid="apply-settings"
+                            on:click=do_apply_settings
+                            disabled=move || busy.get() || settings_applying.get()
+                        >
+                            {move || if settings_applying.get() { "Applying…" } else { "Apply settings" }}
+                        </button>
+                    </div>
                 </div>
             </div>
-
-            <CadenceCalculator
-                session_key=key_sv.get_value()
-                fleet=fleet
-                fleet_error=fleet_error
-            />
 
             <NoteOk note=card_note />
             <ErrNote error=card_error />
@@ -2047,6 +2334,48 @@ fn MapPanel(
     let online = RwSignal::new(true);
     let loading = RwSignal::new(false);
 
+    // 地图面板高度: 拖拽底边手柄调节, localStorage 持久化; 0 = CSS 默认。
+    let map_height = RwSignal::new(read_map_height());
+    let resize_handle_ref = NodeRef::<leptos::html::Div>::new();
+    let resize_drag: RwSignal<Option<(f64, f64)>> = RwSignal::new(None); // (start_y, start_h)
+    let on_resize_down = move |ev: leptos::ev::PointerEvent| {
+        if let Some(el) = resize_handle_ref.get() {
+            let _ = el.set_pointer_capture(ev.pointer_id());
+        }
+        let start_h = web_sys::window()
+            .and_then(|window| window.document())
+            .and_then(|document| document.get_element_by_id("runst-map-main"))
+            .map(|el| el.get_bounding_client_rect().height())
+            .unwrap_or(360.0);
+        resize_drag.set(Some((f64::from(ev.client_y()), start_h)));
+    };
+    let on_resize_move = move |ev: leptos::ev::PointerEvent| {
+        let Some((start_y, start_h)) = resize_drag.get_untracked() else {
+            return;
+        };
+        let dy = f64::from(ev.client_y()) - start_y;
+        let max_h = web_sys::window()
+            .and_then(|window| window.inner_height().ok())
+            .and_then(|viewport| viewport.as_f64())
+            .map(|height| height * 0.7)
+            .unwrap_or(800.0);
+        let next = (start_h + dy).clamp(220.0, max_h.max(260.0));
+        map_height.set(next as u32);
+        // Leaflet 要求容器尺寸变化后重算瓦片布局, 否则错位。
+        let _ = map_call("invalidateSize", &[]);
+    };
+    let on_resize_up = move |ev: leptos::ev::PointerEvent| {
+        if resize_drag.get_untracked().is_none() {
+            return;
+        }
+        resize_drag.set(None);
+        if let Some(el) = resize_handle_ref.get() {
+            let _ = el.release_pointer_capture(ev.pointer_id());
+        }
+        store_map_height(map_height.get_untracked());
+        let _ = map_call("invalidateSize", &[]);
+    };
+
     // 常驻地图只初始化一次: DOM 挂载后运行; 容器未就绪时按帧重试。
     let init_id = div_id.clone();
     Effect::new(move |_| {
@@ -2144,7 +2473,7 @@ fn MapPanel(
         }
         let query = search_query.get_untracked().trim().to_owned();
         if query.is_empty() || query.chars().count() > 200 {
-            search_error.set(Some("请输入有效地点".to_owned()));
+            search_error.set(Some("Enter a valid place".to_owned()));
             return;
         }
         search_busy.set(true);
@@ -2177,7 +2506,7 @@ fn MapPanel(
                         })
                         .unwrap_or_default();
                     if results.is_empty() {
-                        search_note.set(Some("没有找到匹配地点。".to_owned()));
+                        search_note.set(Some("No matching place.".to_owned()));
                     } else {
                         if let Some(first) = results.first() {
                             map_set_view(first.lat, first.lng, 16.0);
@@ -2209,11 +2538,11 @@ fn MapPanel(
             .get_untracked()
             .and_then(|index| search_results.with_untracked(|results| results.get(index).cloned()))
         else {
-            search_error.set(Some("请先搜索并选择地点".to_owned()));
+            search_error.set(Some("Search and pick a place first".to_owned()));
             return;
         };
         let Some(key) = selected_key.get_untracked() else {
-            search_error.set(Some("请先连接/选择会话".to_owned()));
+            search_error.set(Some("Connect/select a session first".to_owned()));
             return;
         };
         position_busy.set(true);
@@ -2228,7 +2557,7 @@ fn MapPanel(
             {
                 Ok(_) => {
                     position_busy.set(false);
-                    position_note.set(Some(format!("已定位到 {}", result.name)));
+                    position_note.set(Some(format!("Located to {}", result.name)));
                     refresh_fleet(fleet, fleet_error);
                 }
                 Err(e) => {
@@ -2265,11 +2594,11 @@ fn MapPanel(
     let do_save = move |_| {
         let route = points.get_untracked();
         if route.len() < 2 {
-            editor_error.set(Some("保存路线至少需要 2 个点".to_owned()));
+            editor_error.set(Some("Saving a route needs at least 2 points".to_owned()));
             return;
         }
         let Some(key) = selected_key.get_untracked() else {
-            editor_error.set(Some("请先连接/选择会话, 再保存路线".to_owned()));
+            editor_error.set(Some("Connect/select a session first, then save".to_owned()));
             return;
         };
         let route_name = name.get_untracked();
@@ -2281,7 +2610,7 @@ fn MapPanel(
             match post_value(&format!("/api/fleet/{key}/route"), body).await {
                 Ok(_) => {
                     busy.set(false);
-                    editor_note.set(Some(format!("已保存到会话 {key}")));
+                    editor_note.set(Some(format!("Saved to session {key}")));
                     refresh_fleet(fleet, fleet_error);
                 }
                 Err(e) => {
@@ -2295,7 +2624,7 @@ fn MapPanel(
     let do_export = move |_| {
         let route = points.get_untracked();
         if route.is_empty() {
-            editor_error.set(Some("没有可导出的点".to_owned()));
+            editor_error.set(Some("No points to export".to_owned()));
             return;
         }
         let route_name = name.get_untracked();
@@ -2313,17 +2642,17 @@ fn MapPanel(
             match save_via_tauri(&filename, &document).await {
                 Ok(SaveOutcome::Saved(path)) => {
                     editor_error.set(None);
-                    editor_note.set(Some(format!("已导出到 {path}")));
+                    editor_note.set(Some(format!("Exported to {path}")));
                 }
                 Ok(SaveOutcome::Cancelled) => {
                     editor_error.set(None);
-                    editor_note.set(Some("已取消导出".to_owned()));
+                    editor_note.set(Some("Export cancelled".to_owned()));
                 }
                 Ok(SaveOutcome::Unavailable) => {
                     match download_text(&filename, "application/gpx+xml", &document) {
                         Ok(()) => {
                             editor_error.set(None);
-                            editor_note.set(Some(format!("已导出 {filename}")));
+                            editor_note.set(Some(format!("Exported {filename}")));
                         }
                         Err(e) => editor_error.set(Some(e)),
                     }
@@ -2363,7 +2692,7 @@ fn MapPanel(
                     json!({"gpx": text, "name": file_name}).to_string(),
                 )
                 .await?;
-                serde_json::from_value(value).map_err(|e| format!("导入响应解析失败: {e}"))
+                serde_json::from_value(value).map_err(|e| format!("Failed to parse import response: {e}"))
             }
             .await;
             busy.set(false);
@@ -2385,7 +2714,7 @@ fn MapPanel(
                         editor_error.set(Some(e));
                     } else {
                         editor_note.set(Some(format!(
-                            "已载入 GPX 点 ({note_name}, {count} 点), 保存后才会下发到会话"
+                            "Loaded GPX ({note_name}, {count} pts) — save to push it to the session"
                         )));
                     }
                 }
@@ -2397,24 +2726,54 @@ fn MapPanel(
     view! {
         <section class="map-panel route-editor" data-testid="map-panel">
             <div class="row map-toolbar">
-                <strong>"路线"</strong>
+                <strong>"Route"</strong>
                 <span class="muted small" data-testid="route-count">
-                    {move || format!("{} 点", points.get().len())}
+                    {move || format!("{} pts", points.get().len())}
                 </span>
-                <span class="muted small">{move || format!("历史 {} 步", history.get().len())}</span>
+                <span class="muted small">{move || format!("history {}", history.get().len())}</span>
+                <Show when=move || selected_key.get().is_none()>
+                    <span class="muted small">"unbound"</span>
+                </Show>
+                <span class="muted small map-hint map-toolbar-hint">
+                    {move || {
+                        if editing.get() {
+                            "Edit mode: click to add · drag dots to move · right-click to remove"
+                        } else {
+                            "Read-only — click Edit route to add or drag points"
+                        }
+                    }}
+                </span>
                 <button
-                    class="secondary"
+                    class="secondary map-toolbar-edit"
                     data-testid="map-edit"
                     on:click=move |_| editing.update(|value| *value = !*value)
                 >
-                    {move || if editing.get() { "完成编辑" } else { "编辑路线" }}
+                    {move || if editing.get() { "Done editing" } else { "Edit route" }}
                 </button>
-                <Show when=move || selected_key.get().is_none()>
-                    <span class="muted small">"未绑定会话"</span>
-                </Show>
             </div>
 
-            <div class="map" id=div_id.clone() data-testid="map-canvas"></div>
+            <div
+                class="map"
+                id=div_id.clone()
+                data-testid="map-canvas"
+                style=move || {
+                    let height = map_height.get();
+                    (height > 0).then(|| format!("height:{height}px"))
+                }
+            ></div>
+
+            <div
+                class="map-resize-handle"
+                node_ref=resize_handle_ref
+                data-testid="map-resize-handle"
+                title="Drag to resize the map"
+                on:pointerdown=on_resize_down
+                on:pointermove=on_resize_move
+                on:pointerup=on_resize_up
+                on:pointercancel=on_resize_up
+            >
+                <span class="grip"></span>
+            </div>
 
             <Show when=move || map_error.get().is_some()>
                 <p class="err small" data-testid="map-error">
@@ -2428,40 +2787,101 @@ fn MapPanel(
             </Show>
             <Show when=move || !online.get()>
                 <p class="warn small" data-testid="offline-note">
-                    "离线 — 显示已加载路线, 底图可能缺失"
+                    "Offline — showing loaded route; basemap may be missing"
                 </p>
             </Show>
-            <p class="muted small map-hint">
-                {move || {
-                    if editing.get() {
-                        "编辑模式: 左键点击地图加点 · 拖动圆点移动 · 右键圆点删除"
-                    } else {
-                        "只读视图 — 点击「编辑路线」后可加点/拖拽"
-                    }
-                }}
-            </p>
 
-            <div class="row search-row">
-                <input
-                    class="search-input"
-                    data-testid="map-search"
-                    type="text"
-                    placeholder="搜索地点 (Enter)"
-                    bind:value=(search_query, set_search_query)
-                    on:keydown=move |ev: leptos::ev::KeyboardEvent| {
-                        if ev.key() == "Enter" {
-                            do_search();
+            <div class="row map-footer-bar">
+                <div class="search-row">
+                    <input
+                        class="search-input"
+                        data-testid="map-search"
+                        type="text"
+                        placeholder="Search place (Enter)"
+                        bind:value=(search_query, set_search_query)
+                        on:keydown=move |ev: leptos::ev::KeyboardEvent| {
+                            if ev.key() == "Enter" {
+                                do_search();
+                            }
                         }
-                    }
-                />
-                <button
-                    class="secondary"
-                    data-testid="map-search-button"
-                    on:click=move |_| do_search()
-                    disabled=move || search_busy.get()
-                >
-                    {move || if search_busy.get() { "搜索中…" } else { "搜索" }}
-                </button>
+                    />
+                    <button
+                        class="secondary"
+                        data-testid="map-search-button"
+                        on:click=move |_| do_search()
+                        disabled=move || search_busy.get()
+                    >
+                        {move || if search_busy.get() { "Searching…" } else { "Search" }}
+                    </button>
+                </div>
+                <div class="map-route-actions">
+                    <label>
+                        "Route name "
+                        <input
+                            type="text"
+                            placeholder="route"
+                            data-testid="route-name"
+                            bind:value=(name, set_name)
+                        />
+                    </label>
+                    <button
+                        class="primary"
+                        data-testid="map-save"
+                        on:click=do_save
+                        disabled=move || {
+                            busy.get() || points.get().len() < 2 || selected_key.get().is_none()
+                        }
+                    >
+                        "Save to session"
+                    </button>
+                    <button
+                        class="secondary"
+                        data-testid="map-undo"
+                        on:click=do_undo
+                        disabled=move || history.get().is_empty()
+                    >
+                        "Undo"
+                    </button>
+                    <button
+                        class="secondary"
+                        data-testid="map-clear"
+                        on:click=do_clear
+                        disabled=move || points.get().is_empty()
+                    >
+                        "Clear"
+                    </button>
+                    <button
+                        class="secondary"
+                        data-testid="map-export"
+                        on:click=do_export
+                        disabled=move || points.get().is_empty()
+                    >
+                        "Export GPX"
+                    </button>
+                    <label class="file-button" data-testid="map-import-label">
+                        "Import GPX"
+                        <input
+                            class="visually-hidden"
+                            data-testid="map-import"
+                            type="file"
+                            accept=".gpx"
+                            on:click=move |ev: leptos::ev::MouseEvent| {
+                                if let Some(input) = ev
+                                    .target()
+                                    .and_then(|target| target.dyn_into::<web_sys::HtmlInputElement>().ok())
+                                {
+                                    input.set_value("");
+                                }
+                            }
+                            on:change=on_import
+                        />
+                    </label>
+                    <Show when=move || import_filename.get().is_some()>
+                        <span class="file-name muted small" data-testid="map-file-name">
+                            {move || import_filename.get().unwrap_or_default()}
+                        </span>
+                    </Show>
+                </div>
             </div>
             <Show when=move || search_error.get().is_some()>
                 <p class="err small">{move || search_error.get().unwrap_or_default()}</p>
@@ -2473,7 +2893,7 @@ fn MapPanel(
                 <div class="search-results-wrap">
                     <div class="row">
                         <span class="muted small">
-                            {move || format!("搜索结果 ({})", search_results.get().len())}
+                            {move || format!("Results ({})", search_results.get().len())}
                         </span>
                         <button
                             class="secondary"
@@ -2481,10 +2901,10 @@ fn MapPanel(
                             on:click=move |_| do_position()
                             disabled=move || position_busy.get()
                         >
-                            "定位到此处"
+                            "Locate here"
                         </button>
                         <Show when=move || position_busy.get()>
-                            <span class="muted small">"定位中…"</span>
+                            <span class="muted small">"Locating…"</span>
                         </Show>
                     </div>
                     <ul class="search-results" data-testid="map-results">
@@ -2515,77 +2935,8 @@ fn MapPanel(
             </Show>
             <NoteOk note=position_note />
 
-            <div class="row">
-                <label>
-                    "路线名 "
-                    <input
-                        type="text"
-                        placeholder="route"
-                        data-testid="route-name"
-                        bind:value=(name, set_name)
-                    />
-                </label>
-                <button
-                    class="primary"
-                    data-testid="map-save"
-                    on:click=do_save
-                    disabled=move || {
-                        busy.get() || points.get().len() < 2 || selected_key.get().is_none()
-                    }
-                >
-                    "保存到会话"
-                </button>
-                <button
-                    class="secondary"
-                    data-testid="map-undo"
-                    on:click=do_undo
-                    disabled=move || history.get().is_empty()
-                >
-                    "撤销"
-                </button>
-                <button
-                    class="secondary"
-                    data-testid="map-clear"
-                    on:click=do_clear
-                    disabled=move || points.get().is_empty()
-                >
-                    "清空"
-                </button>
-                <button
-                    class="secondary"
-                    data-testid="map-export"
-                    on:click=do_export
-                    disabled=move || points.get().is_empty()
-                >
-                    "导出 GPX"
-                </button>
-                <label class="file-button" data-testid="map-import-label">
-                    "导入 GPX"
-                    <input
-                        class="visually-hidden"
-                        data-testid="map-import"
-                        type="file"
-                        accept=".gpx"
-                        on:click=move |ev: leptos::ev::MouseEvent| {
-                            if let Some(input) = ev
-                                .target()
-                                .and_then(|target| target.dyn_into::<web_sys::HtmlInputElement>().ok())
-                            {
-                                input.set_value("");
-                            }
-                        }
-                        on:change=on_import
-                    />
-                </label>
-                <Show when=move || import_filename.get().is_some()>
-                    <span class="file-name muted small" data-testid="map-file-name">
-                        {move || import_filename.get().unwrap_or_default()}
-                    </span>
-                </Show>
-            </div>
-
             <Show when=move || busy.get()>
-                <span class="muted small">"处理中…"</span>
+                <span class="muted small">"Working…"</span>
             </Show>
             <Show when=move || editor_error.get().is_some()>
                 <p class="err" data-testid="map-error-text">
@@ -2594,7 +2945,7 @@ fn MapPanel(
             </Show>
             <Show when=move || selected_key.get().is_none()>
                 <p class="muted small" data-testid="unbound-hint">
-                    "未选择会话 — 当前为未绑定草稿, 保存需先连接/选择会话"
+                    "No session selected — editing an unbound draft; connect/select a session to save"
                 </p>
             </Show>
             <Show when=move || editor_note.get().is_some()>
@@ -2721,6 +3072,24 @@ fn dedupe_wifi(data: Option<&FleetData>) -> Vec<WifiService> {
     out
 }
 
+/// 地图面板高度 (px); 0 = 未自定义 (走 CSS 默认 45vh)。
+fn read_map_height() -> u32 {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item("runst-map-h").ok().flatten())
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|height| (220..=2000).contains(height))
+        .unwrap_or(0)
+}
+
+fn store_map_height(height: u32) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        let _ = storage.set_item("runst-map-h", &height.to_string());
+    }
+}
+
 fn stored_height() -> String {
     web_sys::window()
         .and_then(|window| window.local_storage().ok().flatten())
@@ -2738,32 +3107,8 @@ fn store_height(value: &str) {
     }
 }
 
-/// 默认速度: 会话 status.speed_kmh → 登记表匹配行 → 13.33。
-fn session_default_speed(fleet: &Option<FleetData>, key: &str) -> f64 {
-    let Some(data) = fleet else {
-        return 13.33;
-    };
-    let Some(session) = data.sessions.iter().find(|session| session.key == key) else {
-        return 13.33;
-    };
-    if session.status.speed_kmh > 0.0 && session.status.speed_kmh.is_finite() {
-        return session.status.speed_kmh;
-    }
-    let udid = session.status.udid.as_deref().unwrap_or("");
-    if !udid.is_empty()
-        && let Some(row) = data
-            .registry
-            .iter()
-            .find(|row| row.serial == udid || (!row.wifi.is_empty() && row.wifi == udid))
-        && row.speed_kmh > 0.0
-        && row.speed_kmh.is_finite()
-    {
-        return row.speed_kmh;
-    }
-    13.33
-}
-
 /// 速度 → 配速文本 (`5:30` = 5 分 30 秒/公里)。
+#[cfg(test)]
 fn pace_from_speed(speed_kmh: f64) -> String {
     if !speed_kmh.is_finite() || speed_kmh <= 0.0 {
         return String::new();
@@ -2773,6 +3118,7 @@ fn pace_from_speed(speed_kmh: f64) -> String {
 }
 
 /// 配速文本 → 秒/公里; 支持 `5:30` / `5'30"` / 纯分钟 (`5.5`)。
+#[cfg(test)]
 fn parse_pace(text: &str) -> Option<f64> {
     let normalized = text.trim().replace(['\'', '"'], ":");
     let normalized = normalized.trim_matches(':');
@@ -2790,142 +3136,6 @@ fn parse_pace(text: &str) -> Option<f64> {
             (total.is_finite() && total > 0.0).then_some(total)
         }
         _ => None,
-    }
-}
-
-#[component]
-fn CadenceCalculator(
-    session_key: String,
-    fleet: RwSignal<Option<FleetData>>,
-    fleet_error: RwSignal<Option<String>>,
-) -> impl IntoView {
-    let initial_speed = fleet.with_untracked(|data| session_default_speed(data, &session_key));
-    let (speed, set_speed) = signal(format!("{initial_speed:.2}"));
-    let (lateral, set_lateral) = signal("1.5".to_owned());
-    let (height, set_height) = signal(stored_height());
-    // 手动步频覆盖: 填了就用它, 否则用计算器结果 (合并原"手动步频"行)。
-    let (manual, set_manual) = signal(String::new());
-    let busy = RwSignal::new(false);
-    let calc_error = RwSignal::new(None::<String>);
-    let apply_note = RwSignal::new(None::<String>);
-    let key_sv = StoredValue::new(session_key.clone());
-
-    // cadence = round(speed*1000/60/(height/100) * (1 + lateral/50)), clamp 80..220
-    let calc = Memo::new(move |_| {
-        let speed: f64 = speed.get().trim().parse().ok()?;
-        let lateral: f64 = lateral.get().trim().parse().ok()?;
-        let height: f64 = height.get().trim().parse().ok()?;
-        if !speed.is_finite() || !lateral.is_finite() || !height.is_finite() {
-            return None;
-        }
-        if speed <= 0.0 || lateral < 0.0 || height <= 0.0 {
-            return None;
-        }
-        let raw = speed * 1000.0 / 60.0 / (height / 100.0) * (1.0 + lateral / 50.0);
-        if !raw.is_finite() {
-            return None;
-        }
-        let cadence = raw.round().clamp(80.0, 220.0);
-        let stride = speed * 1000.0 / 60.0 / cadence;
-        Some((cadence as u32, stride))
-    });
-
-    let do_apply = move |_| {
-        let manual_text = manual.get_untracked().trim().to_owned();
-        store_height(&height.get_untracked());
-        // 手动值优先 (整数/小数), 否则用计算器结果。
-        let cadence_body = if let Ok(value) = manual_text.parse::<i64>() {
-            Some(json!({"cadence": value}).to_string())
-        } else if let Ok(value) = manual_text.parse::<f64>() {
-            Some(json!({"cadence": value}).to_string())
-        } else if let Some((cadence, _)) = calc.get_untracked() {
-            Some(json!({"cadence": cadence}).to_string())
-        } else {
-            None
-        };
-        let Some(body) = cadence_body else {
-            calc_error.set(Some("步频需为数字，或填写有效的速度/横摆/身高".to_owned()));
-            return;
-        };
-        let display = if manual_text.is_empty() {
-            calc.get_untracked()
-                .map(|(cadence, _)| cadence.to_string())
-                .unwrap_or_default()
-        } else {
-            manual_text
-        };
-        let key = key_sv.get_value();
-        busy.set(true);
-        calc_error.set(None);
-        apply_note.set(None);
-        spawn_local(async move {
-            match post_value(&format!("/api/fleet/{key}/step-cadence"), body).await {
-                Ok(_) => {
-                    busy.set(false);
-                    apply_note.set(Some(format!("已应用步频 {display} 步/分")));
-                    refresh_fleet(fleet, fleet_error);
-                }
-                Err(e) => {
-                    busy.set(false);
-                    calc_error.set(Some(e));
-                }
-            }
-        });
-    };
-
-    view! {
-        <div class="subcard">
-            <p class="muted small">"步频 (计算器估算，或直接填手动值)"</p>
-            <div class="calc-row">
-                <label>
-                    "速度 km/h "
-                    <input type="number" step="0.01" bind:value=(speed, set_speed) />
-                </label>
-                <label>
-                    "横摆 m "
-                    <input type="number" step="0.1" bind:value=(lateral, set_lateral) />
-                </label>
-                <label>
-                    "身高 cm "
-                    <input
-                        type="number"
-                        step="1"
-                        bind:value=(height, set_height)
-                        on:change=move |_| store_height(&height.get_untracked())
-                    />
-                </label>
-            </div>
-            <div class="calc-row">
-                <label>
-                    "手动步频 "
-                    <input
-                        type="text"
-                        placeholder="留空用计算值"
-                        bind:value=(manual, set_manual)
-                    />
-                </label>
-                <span class="calc-result">
-                    {move || match calc.get() {
-                        Some((cadence, stride)) => {
-                            format!("计算值 {cadence} 步/分 · 步幅 {stride:.2} m")
-                        }
-                        None => "—".to_owned(),
-                    }}
-                </span>
-                <button
-                    class="secondary"
-                    on:click=do_apply
-                    disabled=move || busy.get()
-                >
-                    "应用步频"
-                </button>
-                <Show when=move || busy.get()>
-                    <span class="muted small">"写入中…"</span>
-                </Show>
-            </div>
-            <ErrNote error=calc_error />
-            <NoteOk note=apply_note />
-        </div>
     }
 }
 
@@ -3011,43 +3221,43 @@ fn RegistryEditor(
             let line = index + 1;
             let alias = row.alias.trim();
             if alias.is_empty() {
-                save_error.set(Some(format!("第 {line} 行 alias 为空")));
+                save_error.set(Some(format!("row {line}: alias is empty")));
                 return;
             }
             if alias.starts_with('_') {
                 save_error.set(Some(format!(
-                    "第 {line} 行 alias 不能以 _ 开头 (保留元数据)"
+                    "row {line}: alias cannot start with _ (reserved)"
                 )));
                 return;
             }
             if !seen.insert(alias.to_owned()) {
-                save_error.set(Some(format!("alias 重复: {alias}")));
+                save_error.set(Some(format!("duplicate alias: {alias}")));
                 return;
             }
             let port: u16 = match row.port.trim().parse() {
                 Ok(port) if port > 0 => port,
                 _ => {
-                    save_error.set(Some(format!("第 {line} 行 port 非法 (1..65535)")));
+                    save_error.set(Some(format!("row {line}: invalid port (1..65535)")));
                     return;
                 }
             };
             let cadence: u32 = match row.cadence.trim().parse() {
                 Ok(cadence) => cadence,
                 Err(_) => {
-                    save_error.set(Some(format!("第 {line} 行 cadence 非法")));
+                    save_error.set(Some(format!("row {line}: invalid cadence")));
                     return;
                 }
             };
             let speed_kmh: f64 = match row.speed_kmh.trim().parse::<f64>() {
                 Ok(speed) if speed.is_finite() && speed > 0.0 => speed,
                 _ => {
-                    save_error.set(Some(format!("第 {line} 行 speed_kmh 非法")));
+                    save_error.set(Some(format!("row {line}: invalid speed_kmh")));
                     return;
                 }
             };
             let mode = row.mode.trim();
             if !matches!(mode, "testprovider" | "settings" | "auto") {
-                save_error.set(Some(format!("第 {line} 行 mode 非法")));
+                save_error.set(Some(format!("row {line}: invalid mode")));
                 return;
             }
             devices.insert(
@@ -3089,7 +3299,7 @@ fn RegistryEditor(
                         edit_rows.set(built);
                     }
                     dirty.set(false);
-                    save_note.set(Some("登记表已保存 (后端自动备份)".to_owned()));
+                    save_note.set(Some("Registry saved (backend keeps a backup)".to_owned()));
                     refresh_fleet(fleet, fleet_error);
                 }
                 Err(e) => {
@@ -3114,7 +3324,7 @@ fn RegistryEditor(
                         <th>"speed_kmh"</th>
                         <th>"face"</th>
                         <th>"jrdevice"</th>
-                        <th>"操作"</th>
+                        <th>"Actions"</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -3231,7 +3441,7 @@ fn RegistryEditor(
                                             class="danger"
                                             on:click=move |_| remove_row(id)
                                         >
-                                            "删除"
+                                            "Delete"
                                         </button>
                                     </td>
                                 </tr>
@@ -3244,18 +3454,18 @@ fn RegistryEditor(
 
         <div class="controls">
             <button class="secondary" on:click=do_add disabled=move || saving.get()>
-                "新增一行"
+                "Add row"
             </button>
             <button on:click=do_save disabled=move || saving.get()>
-                "保存登记表"
+                "Save registry"
             </button>
             <Show when=move || saving.get()>
-                <span class="muted small">"保存中…"</span>
+                <span class="muted small">"Saving…"</span>
             </Show>
             <Show when=move || dirty.get()>
-                <span class="muted small">"有未保存修改"</span>
+                <span class="muted small">"Unsaved changes"</span>
             </Show>
-            <span class="muted small">{move || format!("{} 行", edit_rows.get().len())}</span>
+            <span class="muted small">{move || format!("{} rows", edit_rows.get().len())}</span>
         </div>
 
         <ErrNote error=save_error />
@@ -3297,7 +3507,7 @@ fn WifiCard(
             match result {
                 Ok(_) => {
                     card_error.set(None);
-                    card_note.set(Some("已连接 ✓ — 会话已创建".to_owned()));
+                    card_note.set(Some("Connected ✓ — session created".to_owned()));
                     refresh_fleet(fleet, fleet_error);
                 }
                 Err(e) => card_error.set(Some(e)),
@@ -3317,7 +3527,7 @@ fn WifiCard(
             match result {
                 Ok(_) => {
                     card_error.set(None);
-                    card_note.set(Some("配对成功 ✓ — 请在上方设备列表点击接入".to_owned()));
+                    card_note.set(Some("Paired ✓ — onboard the device above to connect".to_owned()));
                     refresh_fleet(fleet, fleet_error);
                 }
                 Err(e) => card_error.set(Some(e)),
@@ -3335,16 +3545,16 @@ fn WifiCard(
             <Show when=move || is_pairing>
                 <div class="controls">
                     <input
-                        placeholder="6 位配对码"
+                        placeholder="6-digit pairing code"
                         prop:value=move || code.get()
                         on:input=move |ev| set_code.set(event_target_value(&ev))
                     />
-                    <button on:click=do_pair disabled=move || busy.get()>"配对"</button>
+                    <button on:click=do_pair disabled=move || busy.get()>"Pair"</button>
                 </div>
             </Show>
             <Show when=move || is_connect>
                 <div class="controls">
-                    <button on:click=do_connect disabled=move || busy.get()>"连接"</button>
+                    <button on:click=do_connect disabled=move || busy.get()>"Connect"</button>
                 </div>
             </Show>
             <NoteOk note=card_note />
@@ -3422,9 +3632,9 @@ fn DeviceCard(
                                 manual.set(r.manual.unwrap_or_default());
                                 done.set(r.done);
                                 device_note.set(Some(if r.done {
-                                    "接入完成 ✓ — 会话已创建".to_owned()
+                                    "Onboarded ✓ — session created".to_owned()
                                 } else {
-                                    "接入完成，需按下方提示手动处理".to_owned()
+                                    "Onboarded — manual steps below".to_owned()
                                 }));
                             }
                             Err(e) => device_error.set(Some(format!("onboard 响应解析失败: {e}"))),
@@ -3438,22 +3648,30 @@ fn DeviceCard(
     };
 
     view! {
-        <article class="card">
-            <div class="card-head">
-                <code class="mono">{move || display.get()}</code>
+        <article class="card device-card">
+            <div class="device-card-head">
+                <code class="mono device-card-id">{move || display.get()}</code>
                 <span class="badge">{kind.clone()}</span>
+            </div>
+            <div class="device-card-meta muted small">
+                <span>{platform.clone()}</span>
                 <Show when=move || subtitle.get().is_some()>
-                    <span class="muted mono small">{move || subtitle.get().unwrap_or_default()}</span>
+                    <span class="mono">{" · "}{move || subtitle.get().unwrap_or_default()}</span>
                 </Show>
-                <span class="muted">"platform: " {platform.clone()}</span>
             </div>
 
-            <div class="controls">
-                <button class="primary" on:click=do_onboard disabled=move || busy.get()>
-                    "⚡ 接入"
+            <div class="device-card-actions">
+                <button class="primary device-onboard-btn" on:click=do_onboard disabled=move || busy.get()>
+                    <svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M12 22v-5" />
+                        <path d="M9 8V2" />
+                        <path d="M15 8V2" />
+                        <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />
+                    </svg>
+                    <span>"Onboard"</span>
                 </button>
                 <Show when=move || busy.get()>
-                    <span class="muted small">"处理中…"</span>
+                    <span class="muted small">"Working…"</span>
                 </Show>
             </div>
 
@@ -3462,13 +3680,13 @@ fn DeviceCard(
             <Show when=move || !steps.get().is_empty() || done.get()>
                 <StepList steps=steps />
                 <Show when=move || done.get()>
-                    <p class="ok-text">"接入完成"</p>
+                    <p class="ok-text">"Onboard complete"</p>
                 </Show>
             </Show>
 
             <Show when=move || !manual.get().is_empty()>
                 <div class="warn">
-                    <strong>"需手动处理:"</strong>
+                    <strong>"Manual steps:"</strong>
                     <ul>
                         {move || {
                             manual
