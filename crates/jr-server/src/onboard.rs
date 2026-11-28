@@ -193,17 +193,29 @@ async fn run(state: &AppState, serial: &str) -> OnboardOutcome {
         );
     }
 
-    // ④ mock location appop。
+    // 提前读取登记表参数 (决定 mock_location 是否需要给 app 开放)。
+    let doc = load_doc_or_default(&state.registry);
+    let params = find_entry(&doc, serial)
+        .map(preset_params)
+        .unwrap_or_default();
+
+    // ④ mock location appop: 仅 settings (进程内 GpsFeed) 需要给 app 开放;
+    //    testprovider 走 shell 注入, 保持 default 避免 AppOpsManager 暴露目标 app。
+    let (op_name, op_val) = if params.mode == "settings" {
+        ("appops mock_location allow", "allow")
+    } else {
+        ("appops mock_location clean", "default")
+    };
     match adb
         .shell_checked(
             serial,
-            &["appops", "set", PACKAGE, "android:mock_location", "allow"],
+            &["appops", "set", PACKAGE, "android:mock_location", op_val],
             STEP_TIMEOUT,
         )
         .await
     {
-        Ok(_) => pipeline.step("appops mock_location allow", true, "ok"),
-        Err(error) => pipeline.step("appops mock_location allow", false, error.to_string()),
+        Ok(_) => pipeline.step(op_name, true, "ok"),
+        Err(error) => pipeline.step(op_name, false, error.to_string()),
     }
 
     // ⑤ 定位总开关 (vivo 类 ROM WiFi 重连会重置; 华为 cmd location 被裁剪 → 吞错)。
@@ -229,10 +241,6 @@ async fn run(state: &AppState, serial: &str) -> OnboardOutcome {
     check_mock_apps(adb, serial, state, &mut pipeline).await;
 
     // ⑥ 设备预置 (registry 参数或未登记默认)。
-    let doc = load_doc_or_default(&state.registry);
-    let params = find_entry(&doc, serial)
-        .map(preset_params)
-        .unwrap_or_default();
     match preset(adb, serial, &params).await {
         Ok(steps) => {
             let ok = steps.iter().all(|step| step.ok);

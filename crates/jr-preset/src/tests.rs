@@ -172,7 +172,7 @@ async fn preset_command_sequence_matches_adbtools() {
     assert_eq!(
         names,
         vec![
-            "appops mock_location allow",
+            "appops mock_location clean",
             "cmd location set-location-enabled",
             "jrstep_cadence",
             "jrstep_on",
@@ -180,14 +180,14 @@ async fn preset_command_sequence_matches_adbtools() {
             "清 jrgps_feed/jrpos 残留",
             "device identity (jrdevice)",
         ],
-        "testprovider 机型 7 步 (无 location_mode)"
+        "testprovider 机型 7 步 (无 location_mode, 不给 app 挂 mock_location)"
     );
     assert!(steps.iter().all(|step| step.ok), "steps: {steps:?}");
 
     assert_eq!(
         fake.lines(),
         vec![
-            "-s fake shell appops set com.joyrunworld.app android:mock_location allow",
+            "-s fake shell appops set com.joyrunworld.app android:mock_location default",
             "-s fake shell cmd location set-location-enabled true",
             "-s fake shell settings put global jrstep_cadence 131",
             "-s fake shell settings put global jrstep_on 1",

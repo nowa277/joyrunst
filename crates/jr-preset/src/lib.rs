@@ -70,12 +70,20 @@ pub async fn preset(
 ) -> Result<Vec<PresetStep>, PresetError> {
     let mut steps = Vec::with_capacity(8);
 
+    // 仅 settings (华为进程内 GpsFeed) 需要给目标 app 授 android:mock_location allow;
+    // testprovider (vivo 走 adb shell cmd location) 不需要, 顺手置 default 清掉残留,
+    // 避免系统 AppOpsManager 把目标 app 标成活跃 mock 应用。
+    let (op_step_name, op_value) = if params.mode == "settings" {
+        ("appops mock_location allow", "allow")
+    } else {
+        ("appops mock_location clean", "default")
+    };
     steps.push(step_from(
-        "appops mock_location allow",
+        op_step_name,
         shell(
             adb,
             serial,
-            &["appops", "set", PACKAGE, "android:mock_location", "allow"],
+            &["appops", "set", PACKAGE, "android:mock_location", op_value],
         )
         .await,
     ));

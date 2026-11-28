@@ -101,21 +101,71 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": hook isMock ok");
         } catch (Throwable ignored) { }
 
-        // 5) AppOpsManager.checkOp(String,int,String) -> mock_location 一律非 allowed
+        // 5) AppOpsManager 全族方法 -> mock_location 一律非 allowed (v10.2 补齐 API 29+/30+ 新接口)
+        //    checkOp (已废弃) / checkOpNoThrow / unsafeCheckOp / unsafeCheckOpNoThrow /
+        //    noteOp / noteOpNoThrow (3 参 + API 30+ 5 参)
+        XC_MethodHook mockOpHook = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                Object op = param.args.length > 0 ? param.args[0] : null;
+                if (op instanceof String && ((String) op).toLowerCase(java.util.Locale.US).contains("mock_location")) {
+                    param.setResult(AppOpsManager.MODE_IGNORED); // 1 != MODE_ALLOWED(0)
+                }
+            }
+        };
+        int appOpsOk = 0;
+        for (String mName : new String[]{
+                "checkOp", "checkOpNoThrow",
+                "unsafeCheckOp", "unsafeCheckOpNoThrow",
+                "noteOp", "noteOpNoThrow"
+        }) {
+            try {
+                XposedHelpers.findAndHookMethod(AppOpsManager.class, mName,
+                        String.class, int.class, String.class, mockOpHook);
+                appOpsOk++;
+            } catch (Throwable ignored) { }
+        }
+        for (String mName : new String[]{"noteOp", "noteOpNoThrow"}) {
+            try {
+                XposedHelpers.findAndHookMethod(AppOpsManager.class, mName,
+                        String.class, int.class, String.class, String.class, String.class, mockOpHook);
+                appOpsOk++;
+            } catch (Throwable ignored) { }
+        }
+        XposedBridge.log(TAG + ": hook AppOpsManager (" + appOpsOk + " overloads) ok");
+
+        // 5b) Settings.Secure.mock_location 兜底 (旧检测路径 -> "0" / 0)
         try {
-            XposedHelpers.findAndHookMethod(AppOpsManager.class, "checkOp",
-                    String.class, int.class, String.class, new XC_MethodHook() {
+            XposedHelpers.findAndHookMethod(android.provider.Settings.Secure.class, "getString",
+                    android.content.ContentResolver.class, String.class, new XC_MethodHook() {
                 @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    Object op = param.args[0];
-                    if (op instanceof String && ((String) op).contains("mock_location")) {
-                        param.setResult(1); // MODE_IGNORED != MODE_ALLOWED(0)
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if ("mock_location".equals(param.args[1])) {
+                        param.setResult("0");
                     }
                 }
             });
-            XposedBridge.log(TAG + ": hook checkOp ok");
+            XposedHelpers.findAndHookMethod(android.provider.Settings.Secure.class, "getInt",
+                    android.content.ContentResolver.class, String.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if ("mock_location".equals(param.args[1])) {
+                        param.setResult(0);
+                    }
+                }
+            });
+            XposedHelpers.findAndHookMethod(android.provider.Settings.Secure.class, "getInt",
+                    android.content.ContentResolver.class, String.class, int.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if ("mock_location".equals(param.args[1])) {
+                        param.setResult(0);
+                    }
+                }
+            });
+            XposedBridge.log(TAG + ": hook Settings.Secure mock_location ok");
         } catch (Throwable t) {
-            XposedBridge.log(TAG + ": checkOp hook FAIL: " + t);
+            XposedBridge.log(TAG + ": Settings.Secure mock_location hook skip: " + t);
         }
 
         // 11) 写侧堵源头 (v10): app 侧解包 parcel 时框架会调 setIsFromMockProvider(true)/
@@ -145,6 +195,40 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": hook setMock ok");
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": setMock hook skip: " + t);
+        }
+
+        // 11b) Parcel 解包出口抹除 mFieldsMask mock 位 (v10.2):
+        //      Android 12-16 (API 31-36) 的 Location.CREATOR.createFromParcel 直接读
+        //      mFieldsMask 进字段而不一定走 setMock(), 在反序列化出口立即调 setMock(false)
+        //      并清 extras.mockLocation, 让底层字段/JNI/二次序列化均彻底无 mock 标记。
+        try {
+            XposedHelpers.findAndHookMethod(Location.CREATOR.getClass(), "createFromParcel",
+                    android.os.Parcel.class, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    Object res = param.getResult();
+                    if (!(res instanceof Location)) return;
+                    Location loc = (Location) res;
+                    try {
+                        XposedHelpers.callMethod(loc, "setMock", false);
+                    } catch (Throwable ignored) {
+                        try {
+                            XposedHelpers.callMethod(loc, "setIsFromMockProvider", false);
+                        } catch (Throwable ignored2) { }
+                    }
+                    try {
+                        android.os.Bundle ex = loc.getExtras();
+                        if (ex != null && ex.containsKey("mockLocation")) {
+                            android.os.Bundle clean = new android.os.Bundle(ex);
+                            clean.remove("mockLocation");
+                            loc.setExtras(clean);
+                        }
+                    } catch (Throwable ignored) { }
+                }
+            });
+            XposedBridge.log(TAG + ": hook Location.CREATOR.createFromParcel ok");
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": Location.CREATOR hook skip: " + t);
         }
 
         // 12) extras 清洗 (v10): 通用检测器第 3 项会读 getExtras().getBoolean("mockLocation")
@@ -246,7 +330,7 @@ public class MainHook implements IXposedHookLoadPackage {
         // 10) 设备标识可控 (v9): 覆盖 ANDROID_ID, 免重装换账号
         DeviceHook.install(cl);
 
-        JrLog.w("module v10.1 loaded");
+        JrLog.w("module v10.2 loaded");
     }
 
     /** jramap_gps_only 开关 (默认 1): 高德只走 GPS 通道, 掐断自有 LBS 多源评分 */

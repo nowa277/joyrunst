@@ -4,7 +4,7 @@
     <application android:label="JRPatch" android:hasCode="true">
         <meta-data android:name="xposedminversion" android:value="53"/>
         <meta-data android:name="xposeddescription"
-            android:value="joyrun: mock 放行 + 防检测加固 (v10.1 写侧堵源头/extras清洗/GPS-only/动态海拔)"/>
+            android:value="joyrun: mock 放行 + 防检测加固 (v10.2 AppOps全族/Parcel解包清位/写侧堵源头/GPS-only/动态海拔)"/>
         <meta-data android:name="xposedscope" android:value="com.joyrunworld.app"/>
     </application>
 </manifest>

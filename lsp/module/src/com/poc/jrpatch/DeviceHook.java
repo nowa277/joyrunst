@@ -70,12 +70,10 @@ public final class DeviceHook {
                 JrLog.w("device: hook getString(2) FAIL " + t);
             }
             try {
-                XposedHelpers.findAndHookMethod(secure, "getString",
-                        ContentResolver.class, String.class, String.class, hook);
+                XposedHelpers.findAndHookMethod(secure, "getStringForUser",
+                        ContentResolver.class, String.class, int.class, hook);
                 ok = true;
-            } catch (Throwable t) {
-                JrLog.w("device: hook getString(3) FAIL " + t);
-            }
+            } catch (Throwable ignored) { }
             JrLog.w("device: android_id hook " + (ok ? "ok" : "FAILED"));
         }
 

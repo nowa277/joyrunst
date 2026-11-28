@@ -743,7 +743,17 @@ impl InjectChannel for SettingsChannel {
     }
 
     async fn shutdown(&mut self) -> Result<(), EngineError> {
-        self.clear().await
+        self.clear().await?;
+        // 退出 settings 会话时同步撤销目标 app 的 mock_location appop, 避免平时残留风控痕迹。
+        let _ = self
+            .adb
+            .shell_checked(
+                &self.udid,
+                &["appops", "set", PACKAGE, "android:mock_location", "default"],
+                ADB_TIMEOUT,
+            )
+            .await;
+        Ok(())
     }
 
     fn mode(&self) -> ChannelMode {
