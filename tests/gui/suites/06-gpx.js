@@ -18,7 +18,7 @@ module.exports = {
     await page.waitForFunction(
       () => {
         const note = document.querySelector('[data-testid="map-note"]');
-        return Boolean(note && (note.textContent || "").includes("已载入 GPX"));
+        return Boolean(note && (note.textContent || "").includes("Loaded GPX"));
       },
       null,
       { timeout: 20000 },

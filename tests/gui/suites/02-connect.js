@@ -70,7 +70,7 @@ module.exports = {
     // 入口去重: 会话卡不再提供第二条「导入 GPX」; 地图工具栏是唯一导入入口。
     const pageText = await page.innerText("body");
     assert.ok(
-      !pageText.includes("导入 GPX (本会话)"),
+      !pageText.includes("Import GPX"),
       "会话卡仍存在重复的「导入 GPX (本会话)」入口",
     );
     assert.equal(

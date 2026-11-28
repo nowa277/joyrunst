@@ -324,7 +324,7 @@ async function ensureEditMode(page, enabled = true) {
   const button = page.locator('[data-testid="map-edit"]');
   await button.waitFor({ state: "visible", timeout: 10000 });
   const label = (await button.innerText()).trim();
-  const currentlyEditing = label.includes("完成编辑");
+  const currentlyEditing = label.includes("Done editing");
   if (currentlyEditing !== enabled) {
     await button.click();
     await page.waitForFunction(
@@ -332,7 +332,7 @@ async function ensureEditMode(page, enabled = true) {
         const element = document.querySelector('[data-testid="map-edit"]');
         if (!element) return false;
         const text = (element.textContent || "").trim();
-        return wantEditing ? text.includes("完成编辑") : text.includes("编辑路线");
+        return wantEditing ? text.includes("Done editing") : text.includes("Edit route");
       },
       enabled,
       { timeout: 5000 },

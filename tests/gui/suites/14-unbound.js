@@ -32,7 +32,7 @@ module.exports = {
     const panel = page.locator('[data-testid="map-panel"]');
     const panelText = await panel.innerText();
     assert.ok(
-      panelText.includes("未选择会话") || panelText.includes("未绑定草稿"),
+      panelText.includes("No session selected") || panelText.includes("unbound draft"),
       `无会话提示缺失: ${lib.short(panelText)}`,
     );
 
@@ -44,7 +44,7 @@ module.exports = {
     await page.waitForFunction(
       () => {
         const note = document.querySelector('[data-testid="map-note"]');
-        return Boolean(note && (note.textContent || "").includes("已载入 GPX"));
+        return Boolean(note && (note.textContent || "").includes("Loaded GPX"));
       },
       null,
       { timeout: 20000 },

@@ -40,7 +40,7 @@ module.exports = {
     await page.waitForFunction(
       () => {
         const errors = [...document.querySelectorAll('[data-testid="map-panel"] p.err.small')];
-        return errors.some((element) => (element.textContent || "").includes("请输入有效地点"));
+        return errors.some((element) => (element.textContent || "").includes("Enter a valid place"));
       },
       null,
       { timeout: 10000 },

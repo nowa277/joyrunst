@@ -28,7 +28,7 @@ module.exports = {
     await page.waitForFunction(
       () => {
         const note = document.querySelector('[data-testid="map-note"]');
-        return Boolean(note && (note.textContent || "").includes("已保存到会话"));
+        return Boolean(note && (note.textContent || "").includes("Saved to session"));
       },
       null,
       { timeout: 20000 },
