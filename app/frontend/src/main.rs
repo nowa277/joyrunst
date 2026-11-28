@@ -1950,7 +1950,25 @@ fn SessionCard(
             </Show>
 
             <Show when=move || !pipeline_steps.get().is_empty()>
-                <StepList steps=pipeline_steps extra_class="pipeline-steps" />
+                <div class="steps-box">
+                    <div class="steps-box-head">
+                        <span class="steps-box-title">
+                            {move || {
+                                let list = pipeline_steps.get();
+                                let ok = list.iter().filter(|s| s.ok).count();
+                                format!("Pipeline · {ok}/{} ok", list.len())
+                            }}
+                        </span>
+                        <button
+                            type="button"
+                            class="secondary steps-dismiss"
+                            on:click=move |_| pipeline_steps.set(Vec::new())
+                        >
+                            "Hide"
+                        </button>
+                    </div>
+                    <StepList steps=pipeline_steps extra_class="pipeline-steps" />
+                </div>
             </Show>
 
             <Show when=move || log_open.get()>
@@ -3678,10 +3696,34 @@ fn DeviceCard(
             <NoteOk note=device_note />
 
             <Show when=move || !steps.get().is_empty() || done.get()>
-                <StepList steps=steps />
-                <Show when=move || done.get()>
-                    <p class="ok-text">"Onboard complete"</p>
-                </Show>
+                <div class="steps-box steps-box-rail">
+                    <div class="steps-box-head">
+                        <span class="steps-box-title">
+                            {move || {
+                                let list = steps.get();
+                                let ok = list.iter().filter(|s| s.ok).count();
+                                if list.is_empty() {
+                                    "Onboard complete".to_owned()
+                                } else {
+                                    format!("Onboard · {ok}/{} ok", list.len())
+                                }
+                            }}
+                        </span>
+                        <button
+                            type="button"
+                            class="secondary steps-dismiss"
+                            on:click=move |_| {
+                                steps.set(Vec::new());
+                                manual.set(Vec::new());
+                                done.set(false);
+                                device_note.set(None);
+                            }
+                        >
+                            "Hide"
+                        </button>
+                    </div>
+                    <StepList steps=steps />
+                </div>
             </Show>
 
             <Show when=move || !manual.get().is_empty()>

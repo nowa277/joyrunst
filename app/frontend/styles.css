@@ -193,16 +193,15 @@
 }
 
 html {
+  width: 100%;
   height: 100%;
+  overflow: hidden;
 }
 
 body {
   margin: 0;
-  /* 高度用 % 链 (html→body→app-shell) 而非 vh/dvh:
-   * WebKitGTK 窗口 resize 后 vh/dvh 可能不重算, footer 下方会留出
-   * 一大块未绘制区域; % 链随布局重算, 缩放/最大化都可靠。 */
+  width: 100%;
   height: 100%;
-  min-height: 100%;
   background: var(--canvas);
   color: var(--ink);
   font-family: var(--font-sans);
@@ -457,6 +456,8 @@ label {
 }
 
 label.file-button {
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
@@ -625,11 +626,13 @@ button.face-preview-chip:hover:not(:disabled) {
 
 /* ---------- App Shell ---------- */
 
+/* 桌面端固定钉死四边: WebKitGTK 最大化/resize、焦点滚动或连真机后内容暴涨
+ * 都无法推动 html/body 滚动或在 footer 下方留下未绘制黑边。 */
 .app-shell {
+  position: fixed;
+  inset: 0;
   display: flex;
   flex-direction: column;
-  height: 100%;
-  min-height: 100%;
   overflow: hidden;
   background: var(--canvas);
   color: var(--ink);
@@ -740,11 +743,13 @@ button.face-preview-chip:hover:not(:disabled) {
 
 .workspace {
   display: grid;
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   grid-template-areas: "rail workbench";
   grid-template-columns: var(--rail-width) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: var(--space-4);
   min-height: 0;
+  overflow: hidden;
   padding: var(--space-4);
 }
 
@@ -1364,8 +1369,53 @@ input.search-input {
   color: var(--danger);
 }
 
+.steps-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+
+.steps-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.steps-box-title {
+  color: var(--ink-subtle);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+button.steps-dismiss {
+  height: 22px;
+  padding: 0 8px;
+  font-size: var(--fs-xs);
+  color: var(--ink-subtle);
+}
+
+.steps-box .steps {
+  max-height: 9.5rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+}
+
+.steps-box-rail .steps {
+  max-height: 8.5rem;
+}
+
 .pipeline-steps {
-  padding-top: var(--space-2);
+  padding-top: 4px;
   border-top: 1px solid var(--hairline);
 }
 
@@ -1776,6 +1826,8 @@ pre.log {
   }
 
   .app-shell {
+    position: static;
+    inset: auto;
     height: auto;
     min-height: 100%;
     overflow: visible;
@@ -1788,12 +1840,15 @@ pre.log {
   }
 
   .workspace {
+    flex: 1 1 auto;
     grid-template-areas:
       "workbench"
       "rail";
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
     gap: var(--space-3);
     min-height: auto;
+    overflow: visible;
     padding: var(--space-3);
   }
 
