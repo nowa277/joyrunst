@@ -759,6 +759,11 @@ fn loose_u64(value: &Value) -> Option<u64> {
         .or_else(|| value.as_str()?.trim().parse().ok())
 }
 
+#[cfg(windows)]
+const MAGICK_FILE: &str = "magick.exe";
+#[cfg(not(windows))]
+const MAGICK_FILE: &str = "magick";
+
 /// Resolves ImageMagick binary: `RUNST_MAGICK` (if file) -> `PATH/magick` -> `/usr/bin/magick`.
 fn find_magick() -> Option<PathBuf> {
     if let Some(configured) = std::env::var_os("RUNST_MAGICK") {
@@ -767,7 +772,7 @@ fn find_magick() -> Option<PathBuf> {
             return Some(path);
         }
     }
-    find_in_path("magick").or_else(|| {
+    find_in_path(MAGICK_FILE).or_else(|| {
         let fallback = PathBuf::from("/usr/bin/magick");
         fallback.is_file().then_some(fallback)
     })

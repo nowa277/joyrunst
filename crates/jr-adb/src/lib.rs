@@ -43,6 +43,7 @@ impl Adb {
         env_candidate()
             .or_else(path_candidate)
             .or_else(home_candidate)
+            .or_else(exe_dir_candidate)
             .map(|executable| Self { executable })
             .ok_or(Error::ExecutableNotFound)
     }
@@ -95,19 +96,17 @@ impl Adb {
         args: &[&str],
         timeout: Duration,
     ) -> Result<(i32, String, String), Error> {
-        let output = tokio::time::timeout(
-            timeout,
-            tokio::process::Command::new(&self.executable)
-                .args(args)
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .map_err(|_| Error::Timeout {
-            args: owned_args(args),
-            timeout,
-        })?
-        .map_err(Error::Spawn)?;
+        let mut cmd = tokio::process::Command::new(&self.executable);
+        cmd.args(args).kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: prevent console flash in GUI shell
+        let output = tokio::time::timeout(timeout, cmd.output())
+            .await
+            .map_err(|_| Error::Timeout {
+                args: owned_args(args),
+                timeout,
+            })?
+            .map_err(Error::Spawn)?;
 
         Ok((
             // Signal-terminated children lack an exit code; map to -1 (non-zero, preserving error semantics).
@@ -392,9 +391,21 @@ fn path_candidate() -> Option<PathBuf> {
 
 /// Probes `~/.local/bin/adb` (standard user-local install path in joyrunst environments).
 fn home_candidate() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
     let path = PathBuf::from(home).join(".local/bin").join(ADB_FILE);
     path.is_file().then_some(path)
+}
+
+/// Probes `adb` adjacent to the current executable (`<exe_dir>/adb.exe` or `<exe_dir>/platform-tools/adb.exe`).
+fn exe_dir_candidate() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    [
+        dir.join(ADB_FILE),
+        dir.join("platform-tools").join(ADB_FILE),
+    ]
+    .into_iter()
+    .find(|candidate| candidate.is_file())
 }
 
 /// Case-insensitive substring check against [`ERROR_MARKERS`] (`android.py:92-93`).
