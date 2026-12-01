@@ -4,7 +4,7 @@
 # 手机侧观察点只有一处: 运动页蓝点在操场移动、「开始跑步」亮蓝
 # (开始跑步/有效记录的 app 侧行为已由 huawei §3 实证, 这里不重复)
 set -uo pipefail
-S=10CD9D0FR0001JD
+S=ANDROID_DEV_001
 B=http://127.0.0.1:8820/api
 # 注意: 不能写 -d "${2:-{}}" — bash 会把末尾 } 当字面量拼进已设置的 $2
 # (实测: $2 有值时 body 多一个 } → 服务器报 trailing characters)
@@ -34,7 +34,7 @@ sys.exit(0 if d['state']=='ready' else 1)" || { echo "!! connect 失败, 中止 
 echo "== 2. import + route =="
 python3 -c "
 import json
-gpx=open('/home/sesley/Workspace/runst/reference/config/playground_loop.gpx').read()
+gpx=open('/home/user/Workspace/runst/reference/config/playground_loop.gpx').read()
 print(json.dumps({'gpx':gpx,'name':'操场loop'}))" > /tmp/vivo_import.json
 POINTS=$(J import "$(cat /tmp/vivo_import.json)" | python3 -c "import json,sys;print(json.dumps(json.load(sys.stdin)['points']))")
 J route "{\"points\":$POINTS,\"name\":\"操场loop\"}" | python3 -c "

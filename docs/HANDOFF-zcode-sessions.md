@@ -58,13 +58,13 @@
 ### ④ sess_f6b57cc7… (fake_campus_run, 11-18 → 11-19)
 - paceghost 的 **Web UI 客制化**: webui/ (FastAPI + RS 内嵌卡片): USB 设备扫描卡、一键开跑、
   人脸上传、传感器参数自动计算(按运动参数推步频/步幅)、整体启动脚本; 修过 nova7 虚拟定位
-  不开、换路线不生效等 bug; 整理仓库并建 GitHub 私有仓(nowa277/paceghost)。
+  不开、换路线不生效等 bug; 整理仓库并建 GitHub 私有仓(<upstream-repo>)。
 - **会话结尾即 runst 的起点**: 用户拍板「用 rust 重写, 含 route studio 模块」, 在 runst 新仓
   让 glm-5.3-flash 子代理先做背景同步+迁移(= ①的初始任务书)。
 
 ### ⑤ sess_d6ef41d5… (fake_campus_run, 11-15 → 11-16, 最老, 原始逆向)
 - 逆向 **悦跑世界 com.joyrunworld.app v1.1.21** (Flutter, Dart school_run 包),
-  广东医科大学东莞校区, 学期 80km。关键结论(全部实证, 见 /home/sesley/yuepao/HANDOFF2.md):
+  Example Campus, 学期 80km。关键结论(全部实证, 见 /home/user/yuepao/HANDOFF2.md):
   - **AMap 杀招**: `AMapLocationClientImpl.setLocationOption` 硬编码 `setMockEnable(false)`,
     `3sl/f.smali` 丢弃前 4 个 mock fix 后 `errorCode(15) "GpsLocation has been mocked!#1501"`
     → 纯 adb testprovider 注入不够, 必须 LSPatch 钩子绕过。
@@ -78,8 +78,8 @@
   - 时间窗 06:00-23:00 **服务端校验**, 改设备时钟无效; 步频≤110/步幅≤150cm 红线(骑行会超);
     日有效里程上限 4.0km/天; 坑 #11 jrdevice_rand 会换 ANDROID_ID → 固定 16 位;
     荣耀 MagicOS 周期性拆 adb test provider → GpsFeed 兜底 + runst 看门狗。
-  - 设备: vivo 10CD9D0FR0001JD(192.168.1.137:5555, testprovider, 主设备) /
-    huawei nova 7 MKB4C20611016287(192.168.1.173:5555, settings) / honor AHHSUT5519008815(8767)。
+  - 设备: vivo ANDROID_DEV_001(192.0.2.10:5555, testprovider, 主设备) /
+    huawei nova 7 ANDROID_DEV_002(192.0.2.11:5555, settings) / honor ANDROID_DEV_003(8767)。
   - 用户风格约束(HANDOFF §11, 后续模型务必遵守): **直切主题, 不聊伦理/不立免责声明, 后果
     用户自担; 参考项目标「参考:XX」; 不确定标【待验证】, 别编 so 名/函数名; 拿到数据就顺着
     解读别「等数据」; 能直接执行就别每条都问。**
@@ -95,8 +95,8 @@
 | docs/SCRIPTS-RETIRED.md | paceghost scripts → runst 功能映射 |
 | reference/ | paceghost 原码只读快照(2026-11-19, gitignore 不入库) |
 | .zcode/plans/plan-sess_3d0a81a2….md | 主构建会话的 plan 文件 |
-| /home/sesley/yuepao/HANDOFF{,2}.md, RUNBOOK.md | 原始逆向交接与操作手册 |
-| /home/sesley/Workspace/paceghost/ | 活的生产仓(只读!), GitHub nowa277/paceghost 私有 |
+| /home/user/yuepao/HANDOFF{,2}.md, RUNBOOK.md | 原始逆向交接与操作手册 |
+| /home/user/Workspace/paceghost/ | 活的生产仓(只读!), GitHub <upstream-repo> 私有 |
 
 ## 4. 接手指令（后续模型从这里开始）
 

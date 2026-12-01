@@ -2,7 +2,7 @@
 
 > M3 目标之一: 日常使用零 bash。本表登记每个 paceghost 脚本的 runst 替代入口。
 > 状态: ✅ 已替代 / 🧪 替代中 (M3 实现) / 🧳 保留为研究工具 / ⏳ 延后 (M4)
-> 源脚本快照: `reference/scripts/`, 原仓库 `/home/sesley/Workspace/paceghost/scripts/`。
+> 源脚本快照: `reference/scripts/`, 原仓库 `/home/user/Workspace/paceghost/scripts/`。
 
 ## 日常运维 (全部由 runst 接管)
 

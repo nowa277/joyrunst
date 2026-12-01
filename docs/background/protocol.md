@@ -17,7 +17,7 @@ body 1B~2.5MB (web.py:85-87)。错误统一 `{"error": "<消息>"}`: POST 失败
 ```json
 {
   "state": "idle|connecting|ready|playing|paused|completed|error",
-  "connected": true, "udid": "10CD9D0FR0001JD", "platform": "android",
+  "connected": true, "udid": "ANDROID_DEV_001", "platform": "android",
   "diagnostics": {              // AndroidDevice.diagnostics() (android.py:129-132); 未连接为 null
     "horizontal_accuracy": true, "sensors": false, "raw_gnss": false, "mock": true,
     "mode": "testprovider|settings",

@@ -80,7 +80,7 @@ cargo run -p jr-server --example mock_server   # curl 冒烟: fleet/run/stop-pip
 ### 4.1 真机 API / 流水线 (华为 CDY-AN00, 2026-11-20)
 
 第 1 轮 20 项: 16 PASS, 4 问题; 修复后回归 **全部 PASS** (含崩溃续跑)。
-设备: `MKB4C20611016287` (settings 通道); 屏幕全程熄灭, 蓝点截图项 SKIP,
+设备: `ANDROID_DEV_002` (settings 通道); 屏幕全程熄灭, 蓝点截图项 SKIP,
 注入以 `jrpos` 8 位小数连续变化为实证。
 
 | 项 | 结果 | 备注 |

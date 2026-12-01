@@ -24,10 +24,10 @@ function listEnv(name) {
 const cfg = {
   webUrl: process.env.RUNST_WEB_URL || "http://127.0.0.1:1420",
   api: (process.env.RUNST_API || "http://127.0.0.1:8820").replace(/\/+$/, ""),
-  serial: process.env.RUNST_SERIAL || "MKB4C20611016287",
+  serial: process.env.RUNST_SERIAL || "ANDROID_DEV_002",
   gpx:
     process.env.RUNST_GPX ||
-    "/home/sesley/Workspace/runst/reference/config/playground_loop.gpx",
+    "/home/user/Workspace/runst/reference/config/playground_loop.gpx",
   chrome: process.env.RUNST_CHROME || "/usr/bin/google-chrome",
   out: process.env.RUNST_OUT || "/tmp/m4gui-test",
   headless: process.env.RUNST_HEADLESS !== "0",

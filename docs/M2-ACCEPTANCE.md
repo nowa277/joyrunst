@@ -64,7 +64,7 @@ cargo fmt --check
 
 ## 3. 双设备并行实录 (2026-11-20, API 驱动)
 
-- 设备: huawei MKB4C20611016287 (USB, settings) + vivo 192.168.1.137:32817 (无线调试, testprovider)
+- 设备: huawei ANDROID_DEV_002 (USB, settings) + vivo 192.0.2.10:32817 (无线调试, testprovider)
 - connect 两会话 → 均 ready; 各自 import/route/start → 均 playing、里程独立推进
 - 注入面: 两会话 diagnostics.injections 各有 gps (settings 通道与 testprovider 通道同时生效)
 - 隔离: pause vivo → huawei 持续 playing ✓

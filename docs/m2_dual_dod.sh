@@ -4,9 +4,9 @@
 #                          双通道同跑 / settings 机型 jrpos 实证
 # 前提: 两台设备都插 USB 且已授权; runst app 未启动则自动后台启动。
 set -uo pipefail
-V=10CD9D0FR0001JD
-H=MKB4C20611016287
-HWIFI=192.168.1.173:5555
+V=ANDROID_DEV_001
+H=ANDROID_DEV_002
+HWIFI=192.0.2.11:5555
 B=http://127.0.0.1:8820
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 PASS=0; FAIL=0
@@ -21,8 +21,8 @@ d=json.load(sys.stdin)
 s=next((x for x in d['sessions'] if x['key']=='$1'), None)
 $2" 2>/dev/null; }
 
-VWIFI="${VWIFI:-192.168.1.137:5555}"
-VWIFI_FROM_PG=$(python3 -c "import json;print(json.load(open('/home/sesley/Workspace/paceghost/devices.json'))['vivo'].get('wifi',''))" 2>/dev/null || true)
+VWIFI="${VWIFI:-192.0.2.10:5555}"
+VWIFI_FROM_PG=$(python3 -c "import json;print(json.load(open('/home/user/Workspace/paceghost/devices.json'))['vivo'].get('wifi',''))" 2>/dev/null || true)
 [ -n "$VWIFI_FROM_PG" ] && VWIFI="$VWIFI_FROM_PG"
 
 echo "===== 0. 预检 (USB 优先, WiFi 兜底 — 单线场景) ====="

@@ -6,7 +6,7 @@
 
 ## 前置
 
-1. 华为真机 USB 在线（`MKB4C20611016287`，settings 通道）。
+1. 华为真机 USB 在线（`ANDROID_DEV_002`，settings 通道）。
    - 若 paceghost 的 `route-studio@<alias>` 还在跑，先停掉（设备级全局键互踩）。
 2. runst 后端在 `127.0.0.1:8820`（Tauri app 或同端口服务）。
 3. 前端 dev server：`cd app/frontend && trunk serve`（默认 1420）。
@@ -26,7 +26,7 @@ npm test             # 输出 /tmp/m4gui-test/results.json + PNG
 |---|---|---|
 | `RUNST_WEB_URL` | `http://127.0.0.1:1420` | trunk serve 页面 |
 | `RUNST_API` | `http://127.0.0.1:8820` | 测试进程直连 API；前端自身仍硬编码 8820 |
-| `RUNST_SERIAL` | `MKB4C20611016287` | 设备 serial；会话 key 通常是 serial |
+| `RUNST_SERIAL` | `ANDROID_DEV_002` | 设备 serial；会话 key 通常是 serial |
 | `RUNST_GPX` | `reference/config/playground_loop.gpx` | GPX 导入样本（8 点） |
 | `RUNST_CHROME` | `/usr/bin/google-chrome` | Chrome 可执行文件 |
 | `RUNST_OUT` | `/tmp/m4gui-test` | results.json / 截图 / 导出 GPX |

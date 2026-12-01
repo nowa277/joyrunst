@@ -1,7 +1,7 @@
 # paceghost 现状架构全景 (背景同步)
 
 > 本文描述 paceghost 当前**实际运行**的架构, 供 Rust 重写 (runst) 对照。
-> 所有引用均为 runst 仓库内只读快照 `reference/` 的 `文件:行号` (与源仓库 /home/sesley/Workspace/paceghost
+> 所有引用均为 runst 仓库内只读快照 `reference/` 的 `文件:行号` (与源仓库 /home/user/Workspace/paceghost
 > 2026-11-19 快照逐字节一致); 提到 RS 时指 Route Studio (mockrunning 上游)。
 > 冲突裁决顺序: 本文档 < reference/ 源码 < docs/00-seed-briefing.md 的会话实证。
 
@@ -83,8 +83,8 @@ Description=Route Studio instance %i (per-device)
 After=network-online.target
 
 [Service]
-ExecStart=/home/sesley/Workspace/paceghost/scripts/rs_instance.sh %i
-WorkingDirectory=/home/sesley/Workspace/paceghost/refs/mockrunning
+ExecStart=/home/user/Workspace/paceghost/scripts/rs_instance.sh %i
+WorkingDirectory=/home/user/Workspace/paceghost/refs/mockrunning
 Restart=on-failure
 RestartSec=3
 
@@ -93,7 +93,7 @@ WantedBy=default.target
 ```
 
 `rs_instance.sh` (reference/scripts/rs_instance.sh:10-14) 是关键粘合点:
-- `export ADB_PATH=/home/sesley/.local/bin/adb` — RS 的 adb() 从这里解析 (reference/mockrunning/src/ios_location_controller/android.py:64)
+- `export ADB_PATH=/home/user/.local/bin/adb` — RS 的 adb() 从这里解析 (reference/mockrunning/src/ios_location_controller/android.py:64)
 - `export IOS_LOCATION_STATE=~/.ios-location-controller/session-<别名>.json` — 每实例独立状态文件
 - 端口从 `devices.json` 读
 - `exec ... python -m ios_location_controller map --port $PORT` — web 服务入口 (reference/mockrunning/src/ios_location_controller/web.py:118-135)

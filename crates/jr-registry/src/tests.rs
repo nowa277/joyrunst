@@ -10,8 +10,8 @@ use tempfile::tempdir;
 /// Fixture modeled after `reference/config/devices.json` (`huawei` omits optional fields to exercise defaults).
 const SAMPLE: &str = r#"{
   "vivo": {
-    "serial": "10CD9D0FR0001JD",
-    "wifi": "192.168.1.137:5555",
+    "serial": "ANDROID_DEV_001",
+    "wifi": "192.0.2.10:5555",
     "port": 8765,
     "mode": "testprovider",
     "cadence": 131,
@@ -20,8 +20,8 @@ const SAMPLE: &str = r#"{
     "jrdevice": ""
   },
   "huawei": {
-    "serial": "MKB4C20611016287",
-    "wifi": "192.168.1.173:5555",
+    "serial": "ANDROID_DEV_002",
+    "wifi": "192.0.2.11:5555",
     "port": 8766,
     "mode": "settings",
     "jrdevice": ""
@@ -70,7 +70,7 @@ fn load_reads_valid_table() {
     let doc = reg.load().expect("load valid table");
     assert_eq!(doc.entries.len(), 2, "meta 键不计入 entries");
     let vivo = doc.get("vivo").expect("vivo");
-    assert_eq!(vivo.serial, "10CD9D0FR0001JD");
+    assert_eq!(vivo.serial, "ANDROID_DEV_001");
     assert_eq!(vivo.port, 8765);
     assert_eq!(vivo.mode, "testprovider");
     assert_eq!(vivo.speed_kmh, 13.33);

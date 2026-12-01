@@ -31,7 +31,7 @@
 - 配速输入支持 `5:30` / `5'30"` / 纯分钟，实时显示换算 km/h；整包
   `POST /api/fleet/{key}/settings`。播放中应用时 UI 自动
   `pause → settings → start`，无需用户手动暂停，续跑后里程/耗时连续。
-- 真机验证 (vivo 10CD9D0FR0001JD，播放中)：12:00 → 6:00 应用后
+- 真机验证 (vivo ANDROID_DEV_001，播放中)：12:00 → 6:00 应用后
   API `speed_kmh=10.0` 且 `state=playing`、里程继续增长；恢复 12:00
   后 `speed_kmh=5.0`，无 error。成功提示示例：
   `参数已应用: 配速 6:00/km (10.00 km/h)，已继续跑步`。
@@ -85,7 +85,7 @@ cd tests/gui && npm install && npm test    # 需 app:8820 + trunk serve:1420 + �
 ## 4. 功能回归 (tests/gui)
 
 运行结果: **16 PASS / 0 FAIL / 1 SKIP**（`/tmp/m4gui-test-final2/results.json`；
-WiFi 目标 `192.168.1.173:5555`，USB 已断开）。同日之前的 USB 目标整套亦为
+WiFi 目标 `192.0.2.11:5555`，USB 已断开）。同日之前的 USB 目标整套亦为
 16 PASS/0 FAIL/1 SKIP；入口去重 + 文件反馈修改后再次全量复跑通过。
 SKIP = 会话切换（当前只有一台华为；播放点清理已在停止用例验证）。
 
@@ -113,6 +113,6 @@ SKIP = 会话切换（当前只有一台华为；播放点清理已在停止用�
 
 | 项 | 设备 | 结果 | 备注 |
 |---|---|---|---|
-| 连接 + 地图路线 + 保存 + 一键开跑/停止 | 华为 MKB4C20611016287 | ✅ | 套件通过；停止后 feed=0/jrpos=null（REA 核对）；cadence 131 |
+| 连接 + 地图路线 + 保存 + 一键开跑/停止 | 华为 ANDROID_DEV_002 | ✅ | 套件通过；停止后 feed=0/jrpos=null（REA 核对）；cadence 131 |
 
 > 不造假绿；失败项保留原始输出与截图。

@@ -4,7 +4,7 @@
 #       人脸守卫启停 / 看门狗自愈 (模拟 MagicOS 拆 provider) / 预置冲突 409 / appops 还原
 # 前提: vivo 插 USB 且已授权调试; runst app 未启动时本脚本会后台启动它。
 set -uo pipefail
-S=10CD9D0FR0001JD
+S=ANDROID_DEV_001
 B=http://127.0.0.1:8820
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 PASS=0; FAIL=0

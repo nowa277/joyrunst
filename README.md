@@ -29,7 +29,6 @@
 [![License](https://img.shields.io/badge/License-MIT-1c1c1e?style=flat-square)](Cargo.toml)
 
 <p>
-  <a href="#界面预览">界面预览</a> &nbsp;&middot;&nbsp;
   <a href="#核心能力">核心能力</a> &nbsp;&middot;&nbsp;
   <a href="#系统架构">系统架构</a> &nbsp;&middot;&nbsp;
   <a href="#快速开始">快速开始</a> &nbsp;&middot;&nbsp;
@@ -37,29 +36,11 @@
   <a href="#测试与验证">测试与验证</a>
 </p>
 
-<br />
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hero-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/hero-light.png" />
-  <img src="assets/screenshots/hero-dark.png" width="100%" alt="joyrunst fleet console preview" />
-</picture>
-
 </div>
 
 <br />
 
 > **合规声明**：本项目仅用于**个人自有设备与自有账号**的定位仿真与自动化测试研究。请遵守相关平台的服务条款与当地法律法规，勿用于任何真实赛事或非本人账号。
-
----
-
-## 界面预览
-
-内置 **Ember** 暖色视觉系统，支持暗色与暖白亮色无缝切换（首帧前从 `localStorage` 恢复，零闪烁），全站采用 `Archivo` 可变字体与单色几何 SVG 图标体系。
-
-| Ember Dark | Ember Light |
-| :---: | :---: |
-| ![Ember Dark](assets/screenshots/hero-dark.png) | ![Ember Light](assets/screenshots/hero-light.png) |
 
 ---
 
