@@ -106,23 +106,41 @@ pub fn run() {
         .try_init()
         .ok();
 
-    tracing::info!(port = JR_SERVER_PORT, "joyrunst desktop shell starting (Tauri 2)");
+    tracing::info!(
+        port = JR_SERVER_PORT,
+        "joyrunst desktop shell starting (Tauri 2)"
+    );
 
-    tauri::Builder::default()
+    let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![greet, save_text_file])
-        .setup(|_app| {
-            // Abort eagerly if adb cannot be resolved; the GUI cannot operate without it.
-            let adb = Arc::new(
-                jr_adb::Adb::detect().expect(
-                    "adb not found: install Android platform-tools or set JOYRUNST_ADB / RUNST_ADB",
-                ),
-            );
+        .setup(|app| {
+            use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+            let adb = match jr_adb::Adb::detect() {
+                Ok(adb) => Arc::new(adb),
+                Err(error) => {
+                    // Run in offline mode so the UI renders and maps/GPX/registry stay usable,
+                    // while leaving saved fleet ledgers untouched until ADB is available.
+                    tracing::error!(%error, "ADB not found; starting in offline mode");
+                    app.dialog()
+                        .message(
+                            "Android Debug Bridge (ADB) was not found. Device features are unavailable.\n\n\
+                             Reinstall joyrunst with the complete Windows installer, or install Android \
+                             Platform-Tools and add it to PATH. You can also set JOYRUNST_ADB to adb.exe. \
+                             Restart joyrunst after fixing the installation.",
+                        )
+                        .title("joyrunst - ADB not found")
+                        .kind(MessageDialogKind::Warning)
+                        .show(|_| {});
+                    Arc::new(jr_adb::Adb::unavailable())
+                }
+            };
             let port = JR_SERVER_PORT;
             let path = state_path();
             // Per-device Fleet snapshots live at `<state_dir>/session-<key>.json`.
             let state_dir = path.parent().map(Path::to_path_buf);
-            if let Some(dir) = &state_dir
+            if adb.is_available()
+                && let Some(dir) = &state_dir
                 && let Err(error) = std::fs::create_dir_all(dir)
             {
                 tracing::warn!(
@@ -133,29 +151,72 @@ pub fn run() {
             }
             let registry = registry_path();
             let face = face_dir();
+            let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 // Fleet::new and Discovery::spawn call tokio::spawn internally, so they
                 // must run inside Tauri's managed tokio runtime rather than the sync setup thread.
                 let spawner: Arc<dyn jr_engine::ChannelSpawner> = Arc::new(jr_engine::RealSpawner);
-                let fleet = jr_engine::Fleet::new(
-                    spawner,
-                    Arc::clone(&adb),
-                    state_dir,
-                    jr_engine::WatchdogPolicy::default(),
-                );
+                let fleet = if adb.is_available() {
+                    jr_engine::Fleet::new(
+                        spawner,
+                        Arc::clone(&adb),
+                        state_dir,
+                        jr_engine::WatchdogPolicy::default(),
+                    )
+                } else {
+                    jr_engine::Fleet::new_offline(
+                        spawner,
+                        Arc::clone(&adb),
+                        jr_engine::WatchdogPolicy::default(),
+                    )
+                };
                 let state = jr_server::AppState::new(fleet, adb, registry, face);
                 tracing::info!(port, "jr-server started with desktop shell");
                 match jr_server::serve(state, port).await {
                     Ok(()) => tracing::info!(port, "jr-server exited"),
-                    Err(err) => tracing::error!(
-                        error = %err,
-                        port,
-                        "jr-server failed to start; desktop API unavailable"
-                    ),
+                    Err(err) => {
+                        tracing::error!(
+                            error = %err,
+                            port,
+                            "jr-server failed to start; desktop API unavailable"
+                        );
+                        let exit_handle = app_handle.clone();
+                        app_handle
+                            .dialog()
+                            .message(format!(
+                                "Local backend failed to bind 127.0.0.1:{port}: {err}\n\n\
+                                 Check whether another joyrunst instance or process is already using port {port}."
+                            ))
+                            .title("joyrunst - Backend error")
+                            .kind(MessageDialogKind::Error)
+                            .show(move |_| {
+                                exit_handle.exit(1);
+                            });
+                    }
                 }
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("joyrunst desktop shell failed to run");
+        .run(tauri::generate_context!());
+
+    if let Err(error) = result {
+        tracing::error!(%error, "joyrunst desktop shell failed to start");
+        #[cfg(windows)]
+        {
+            // Windows release builds have no console; surface WebView2 and other
+            // Tauri initialization errors instead of exiting silently.
+            let message = format!(
+                "joyrunst could not start: {error}\n\n\
+                 Check that Microsoft Edge WebView2 Runtime is installed, \
+                 or reinstall joyrunst with the complete installer."
+            );
+            rfd::MessageDialog::new()
+                .set_title("joyrunst - Startup error")
+                .set_description(&message)
+                .set_level(rfd::MessageLevel::Error)
+                .show();
+        }
+        #[cfg(not(windows))]
+        eprintln!("joyrunst desktop shell failed to start: {error}");
+    }
 }

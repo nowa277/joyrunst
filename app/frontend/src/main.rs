@@ -205,10 +205,27 @@ struct GuardInfo {
     last_log_tail: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+struct AdbStatus {
+    available: bool,
+    message: Option<String>,
+}
+
+impl Default for AdbStatus {
+    fn default() -> Self {
+        Self {
+            available: true,
+            message: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 struct FleetData {
     active: Option<String>,
+    adb: AdbStatus,
     sessions: Vec<SessionInfo>,
     discovered: Vec<DiscoveredDevice>,
     wifi: Vec<WifiService>,
@@ -756,7 +773,9 @@ fn init_map_when_ready(
     };
     if document.get_element_by_id(&div_id).is_none() {
         if attempt >= 120 {
-            map_error.set(Some("Map container not mounted — refresh and retry".to_owned()));
+            map_error.set(Some(
+                "Map container not mounted — refresh and retry".to_owned(),
+            ));
             return;
         }
         let retry_id = div_id.clone();
@@ -834,7 +853,9 @@ fn init_map_when_ready(
     .into_js_value();
 
     let tile_fallback = Closure::<dyn Fn(String)>::new(move |_theme: String| {
-        tile_note.set(Some("Dark basemap unavailable — fell back to light OSM".to_owned()));
+        tile_note.set(Some(
+            "Dark basemap unavailable — fell back to light OSM".to_owned(),
+        ));
     })
     .into_js_value();
 
@@ -1062,6 +1083,20 @@ fn App() -> impl IntoView {
                 <p class="banner err" data-testid="fleet-error">
                     "Backend unreachable: " {move || fleet_error.get().unwrap_or_default()}
                     " — showing last data, retrying every 2s"
+                </p>
+            </Show>
+            <Show when=move || fleet.with(|f| f.as_ref().is_some_and(|data| !data.adb.available))>
+                <p class="banner err" data-testid="adb-missing">
+                    {move || {
+                        fleet
+                            .with(|f| {
+                                f.as_ref()
+                                    .and_then(|data| data.adb.message.clone())
+                                    .unwrap_or_else(|| {
+                                        "ADB not found — device actions are unavailable.".to_owned()
+                                    })
+                            })
+                    }}
                 </p>
             </Show>
             <Show when=move || fleet.get().is_none() && fleet_error.get().is_none()>
@@ -1347,7 +1382,12 @@ fn SessionCard(
     let period_s = RwSignal::new((initial_settings.variation_period.round() as u64).clamp(2, 120));
     let seed = RwSignal::new(initial_settings.random_seed.min(2_147_483_647));
     let loop_route = RwSignal::new(initial_settings.loop_);
-    let height_cm = RwSignal::new(stored_height().parse::<u64>().unwrap_or(175).clamp(100, 250));
+    let height_cm = RwSignal::new(
+        stored_height()
+            .parse::<u64>()
+            .unwrap_or(175)
+            .clamp(100, 250),
+    );
     // Persist body height immediately on change.
     Effect::new(move |_| store_height(&height_cm.get().to_string()));
     // Derived cadence estimate using pace and lateral sway directly as a single source of truth.
@@ -1544,7 +1584,11 @@ fn SessionCard(
                 "random_seed": seed_value,
             })
             .to_string();
-            let display = format!("{}:{:02}", seconds_per_km as u64 / 60, seconds_per_km as u64 % 60);
+            let display = format!(
+                "{}:{:02}",
+                seconds_per_km as u64 / 60,
+                seconds_per_km as u64 % 60
+            );
             let key = key.clone();
             settings_applying.set(true);
             card_error.set(None);
@@ -1555,7 +1599,9 @@ fn SessionCard(
                         post_value(&format!("/api/fleet/{key}/pause"), "{}".to_owned()).await
                 {
                     settings_applying.set(false);
-                    card_error.set(Some(format!("Pause failed — settings not applied: {error}")));
+                    card_error.set(Some(format!(
+                        "Pause failed — settings not applied: {error}"
+                    )));
                     return;
                 }
                 let result = post_value(&format!("/api/fleet/{key}/settings"), body).await;
@@ -1570,8 +1616,9 @@ fn SessionCard(
                                 Ok(_) => message.push_str(", resumed run"),
                                 Err(error) => {
                                     message.push_str(", failed to resume");
-                                    card_error
-                                        .set(Some(format!("Settings applied, but resume failed: {error}")));
+                                    card_error.set(Some(format!(
+                                        "Settings applied, but resume failed: {error}"
+                                    )));
                                 }
                             }
                         }
@@ -1604,7 +1651,9 @@ fn SessionCard(
             } else if let Ok(value) = manual_text.parse::<f64>() {
                 Some(json!({ "cadence": value }).to_string())
             } else {
-                cadence_calc.get_untracked().map(|(cadence, _)| json!({ "cadence": cadence }).to_string())
+                cadence_calc
+                    .get_untracked()
+                    .map(|(cadence, _)| json!({ "cadence": cadence }).to_string())
             };
             let Some(body) = cadence_body else {
                 card_error.set(Some("Cadence must be a number".to_owned()));
@@ -2273,7 +2322,9 @@ fn gpx_text(name: &str, points: &[PointData]) -> String {
 
 fn download_text(filename: &str, mime: &str, text: &str) -> Result<(), String> {
     let window = web_sys::window().ok_or_else(|| "No window available".to_owned())?;
-    let document = window.document().ok_or_else(|| "No document available".to_owned())?;
+    let document = window
+        .document()
+        .ok_or_else(|| "No document available".to_owned())?;
     let parts = js_sys::Array::new();
     parts.push(&JsValue::from_str(text));
     let bag = web_sys::BlobPropertyBag::new();
@@ -2722,7 +2773,8 @@ fn MapPanel(
                     json!({"gpx": text, "name": file_name}).to_string(),
                 )
                 .await?;
-                serde_json::from_value(value).map_err(|e| format!("Failed to parse import response: {e}"))
+                serde_json::from_value(value)
+                    .map_err(|e| format!("Failed to parse import response: {e}"))
             }
             .await;
             busy.set(false);
@@ -3564,7 +3616,9 @@ fn WifiCard(
             match result {
                 Ok(_) => {
                     card_error.set(None);
-                    card_note.set(Some("Paired ✓ — onboard the device above to connect".to_owned()));
+                    card_note.set(Some(
+                        "Paired ✓ — onboard the device above to connect".to_owned(),
+                    ));
                     refresh_fleet(fleet, fleet_error);
                 }
                 Err(e) => card_error.set(Some(e)),
@@ -3673,10 +3727,8 @@ fn DeviceCard(
                                     "Onboarded — manual steps below".to_owned()
                                 }));
                             }
-                            Err(e) => {
-                                device_error
-                                    .set(Some(format!("Failed to parse onboard response: {e}")))
-                            }
+                            Err(e) => device_error
+                                .set(Some(format!("Failed to parse onboard response: {e}"))),
                         }
                         refresh_fleet(fleet, fleet_error);
                     }

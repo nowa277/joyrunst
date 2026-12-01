@@ -39,6 +39,9 @@ const PERMISSIONS: [&str; 4] = [
 
 /// `POST /api/fleet/onboard` — `{serial}` -> `{steps, done, manual}`.
 pub(crate) async fn post_onboard(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+    if let Err(error) = crate::require_adb(&state) {
+        return error.into_response();
+    }
     let data = match parse_object(&body) {
         Ok(data) => data,
         Err(error) => return error.into_response(),

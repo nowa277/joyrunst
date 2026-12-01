@@ -394,3 +394,62 @@ async fn fleet_settings_apply_and_lock_while_playing() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "playing lock: {value}");
     assert_eq!(value["error"], "Pause before changing parameters");
 }
+
+#[tokio::test]
+async fn offline_adb_unavailable_preserves_ledger_and_gates_adb_routes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state_dir = dir.path().join("state");
+    std::fs::create_dir_all(&state_dir).expect("state dir");
+    let fleet_file = state_dir.join("fleet.json");
+    let original_ledger = r#"{"sessions":[{"key":"dev-saved","target":{"kind":"udid","value":"dev-saved"},"guard":true,"playing":false}]}"#;
+    std::fs::write(&fleet_file, original_ledger).expect("seed fleet.json");
+
+    let adb = Arc::new(jr_adb::Adb::unavailable());
+    let spawner: Arc<dyn ChannelSpawner> = Arc::new(MockSpawner::new(ChannelMode::Settings));
+    let fleet = Fleet::new_offline(spawner, Arc::clone(&adb), WatchdogPolicy::default());
+    let state = jr_server::AppState::new(
+        fleet,
+        adb,
+        dir.path().join("devices.json"),
+        dir.path().join("face"),
+    );
+    let router = jr_server::router(state);
+
+    let (status, value) = get_json(&router, "/api/fleet").await;
+    assert_eq!(status, StatusCode::OK, "fleet offline: {value}");
+    assert_eq!(value["adb"]["available"], false);
+    assert!(
+        value["adb"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("ADB not found")),
+        "missing adb message: {value}"
+    );
+    assert_eq!(value["discovered"], json!([]));
+
+    let (status, value) = get_json(&router, "/api/health").await;
+    assert_eq!(status, StatusCode::OK, "health offline: {value}");
+
+    let (status, value) = post_json(
+        &router,
+        "/api/fleet/connect",
+        r#"{"platform":"android","udid":"dev-1"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "connect: {value}");
+    assert!(
+        value["error"]
+            .as_str()
+            .is_some_and(|m| m.contains("ADB not found")),
+        "connect error: {value}"
+    );
+
+    let (status, value) = post_json(&router, "/api/fleet/onboard", r#"{"serial":"dev-1"}"#).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "onboard: {value}");
+
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let after_ledger = std::fs::read_to_string(&fleet_file).expect("read seeded fleet.json");
+    assert_eq!(
+        after_ledger, original_ledger,
+        "offline mode must preserve fleet.json"
+    );
+}

@@ -150,6 +150,27 @@ impl Fleet {
         fleet
     }
 
+    /// Creates an inert offline fleet when ADB is unavailable: skips background discovery,
+    /// leaves `state_dir` untouched so existing recovery ledgers are preserved, and rejects
+    /// device connections upfront.
+    #[must_use]
+    pub fn new_offline(
+        spawner: Arc<dyn ChannelSpawner>,
+        adb: Arc<Adb>,
+        watchdog: WatchdogPolicy,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            adb,
+            spawner,
+            discovery: Discovery::offline(),
+            state_dir: None,
+            watchdog,
+            inner: Mutex::new(FleetInner::default()),
+            recovery: Mutex::new(Vec::new()),
+            persisted: Mutex::new(None),
+        })
+    }
+
     /// Takes startup recovery candidates once (subsequent calls return empty).
     /// Callers reconnect each target and restart its guard when `guard` is `true`.
     #[must_use]
@@ -307,6 +328,11 @@ impl Fleet {
         target: Target,
         options: AndroidOptions,
     ) -> Result<(String, Handle), EngineError> {
+        if !self.adb.is_available() {
+            return Err(EngineError::Invalid(
+                "ADB not found: install Android Platform-Tools or set JOYRUNST_ADB".to_owned(),
+            ));
+        }
         let key = target.serial().to_owned();
         {
             let inner = self.inner.lock().expect("fleet lock poisoned");

@@ -87,8 +87,16 @@ pub(crate) async fn get_fleet(State(state): State<Arc<AppState>>) -> Response {
             .map(|(key, guard)| (key.clone(), guard.report()))
             .collect()
     };
+    let adb_available = state.adb.is_available();
+    let adb_message = (!adb_available).then_some(
+        "ADB not found. Reinstall with the complete Windows installer, or install Android Platform-Tools and restart.",
+    );
     json_ok(&json!({
         "active": state.fleet.active_key(),
+        "adb": {
+            "available": adb_available,
+            "message": adb_message,
+        },
         "sessions": sessions,
         "discovered": discovered,
         "wifi": wifi,
@@ -100,6 +108,9 @@ pub(crate) async fn get_fleet(State(state): State<Arc<AppState>>) -> Response {
 /// `POST /api/fleet/pair {address, code}` — Android 11+ wireless debugging pairing.
 /// On success, the caller connects via `/api/fleet/connect {address}` on `_adb-tls-connect`.
 pub(crate) async fn post_fleet_pair(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+    if let Err(error) = crate::require_adb(&state) {
+        return error.into_response();
+    }
     let data = match parse_object(&body) {
         Ok(data) => data,
         Err(error) => return error.into_response(),
@@ -128,6 +139,9 @@ pub(crate) async fn post_fleet_connect(
     State(state): State<Arc<AppState>>,
     body: Bytes,
 ) -> Response {
+    if let Err(error) = crate::require_adb(&state) {
+        return error.into_response();
+    }
     let data = match parse_object(&body) {
         Ok(data) => data,
         Err(error) => return error.into_response(),
@@ -300,6 +314,9 @@ pub(crate) async fn post_fleet_face(
     UrlPath(key): UrlPath<String>,
     body: Bytes,
 ) -> Response {
+    if let Err(error) = crate::require_adb(&state) {
+        return error.into_response();
+    }
     let Some(handle) = state.fleet.get(&key) else {
         return session_not_found(&key);
     };
@@ -430,6 +447,9 @@ pub(crate) async fn post_fleet_step_cadence(
     UrlPath(key): UrlPath<String>,
     body: Bytes,
 ) -> Response {
+    if let Err(error) = crate::require_adb(&state) {
+        return error.into_response();
+    }
     let Some(handle) = state.fleet.get(&key) else {
         return session_not_found(&key);
     };
@@ -511,6 +531,9 @@ pub(crate) async fn post_fleet_guard_start(
     State(state): State<Arc<AppState>>,
     UrlPath(key): UrlPath<String>,
 ) -> Response {
+    if let Err(error) = crate::require_adb(&state) {
+        return error.into_response();
+    }
     let Some(handle) = state.fleet.get(&key) else {
         return session_not_found(&key);
     };
@@ -548,6 +571,9 @@ pub(crate) async fn post_fleet_guard_stop(
 /// `POST /api/fleet/prepare` — rejects with 409 if the device is actively playing,
 /// then runs `jr_preset::preset` with registry params (or defaults if unregistered).
 pub(crate) async fn post_prepare(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+    if let Err(error) = crate::require_adb(&state) {
+        return error.into_response();
+    }
     let data = match parse_object(&body) {
         Ok(data) => data,
         Err(error) => return error.into_response(),

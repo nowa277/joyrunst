@@ -119,6 +119,18 @@ chmod +x dist/joyrunst-1.0.0-x86_64.AppImage
 sudo dpkg -i dist/joyrunst_1.0.0_amd64.deb
 ```
 
+### Windows x64 安装与构建
+
+使用 `joyrunst_*_x64-setup.exe`（NSIS）或 `.msi` 安装包。完整安装包包含 Android Platform-Tools（ADB 及其许可证通知），并包含 WebView2 Runtime 的离线安装程序；如果系统尚未安装 WebView2，安装程序会尝试安装它。设备须启用并授权 USB 调试。人脸图片处理仍需另行安装 ImageMagick，或通过 `RUNST_MAGICK` 指定 `magick.exe`。
+
+Windows 源码打包需要 Rust、MSVC C++ Build Tools、Windows SDK、`wasm32-unknown-unknown`、Trunk 和 Tauri CLI。确保工具已在 `PATH` 后执行：
+
+```cmd
+scripts\build-windows.cmd
+```
+
+该脚本下载固定版本的 Google Platform-Tools、校验 SHA-256 并打包 NSIS/MSI；WebView2 离线安装程序会在打包时下载，因此首次构建需要网络。可通过 `JOYRUNST_PLATFORM_TOOLS_ZIP` 指定已下载的对应版本 ZIP（仍会验证哈希）。构建产物位于 `target\release\bundle`。单独的 `joyrunst.exe` 或便携包不会自动安装 WebView2，目标电脑需预先安装该运行时。
+
 ### 方式二：从源码构建
 
 ```bash

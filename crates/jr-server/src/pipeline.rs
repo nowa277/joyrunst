@@ -137,6 +137,9 @@ pub(crate) async fn post_fleet_run(
     UrlPath(key): UrlPath<String>,
     body: Bytes,
 ) -> Response {
+    if let Err(error) = crate::require_adb(&state) {
+        return error.into_response();
+    }
     let data = match parse_object(&body) {
         Ok(data) => data,
         Err(error) => return error.into_response(),
@@ -393,6 +396,9 @@ pub(crate) async fn get_fleet_device_log(
     UrlPath(key): UrlPath<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
+    if let Err(error) = crate::require_adb(&state) {
+        return error.into_response();
+    }
     let Some(handle) = state.fleet.get(&key) else {
         return session_not_found(&key);
     };
@@ -423,6 +429,9 @@ pub(crate) async fn post_fleet_wifi_enable(
     State(state): State<Arc<AppState>>,
     body: Bytes,
 ) -> Response {
+    if let Err(error) = crate::require_adb(&state) {
+        return error.into_response();
+    }
     let data = match parse_object(&body) {
         Ok(data) => data,
         Err(error) => return error.into_response(),

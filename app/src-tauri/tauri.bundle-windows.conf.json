@@ -1,0 +1,16 @@
+{
+  "bundle": {
+    "resources": {
+      "../../target/windows-bundle/platform-tools/adb.exe": "platform-tools/adb.exe",
+      "../../target/windows-bundle/platform-tools/AdbWinApi.dll": "platform-tools/AdbWinApi.dll",
+      "../../target/windows-bundle/platform-tools/AdbWinUsbApi.dll": "platform-tools/AdbWinUsbApi.dll",
+      "../../target/windows-bundle/platform-tools/NOTICE.txt": "platform-tools/NOTICE.txt",
+      "../../target/windows-bundle/platform-tools/source.properties": "platform-tools/source.properties"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "offlineInstaller"
+      }
+    }
+  }
+}

@@ -54,6 +54,7 @@ dependencies = [
  "jr-adb",
  "jr-engine",
  "jr-server",
+ "rfd",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

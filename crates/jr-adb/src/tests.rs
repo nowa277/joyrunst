@@ -25,11 +25,11 @@ fn unique_temp_path(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("jr-adb-test-{}-{name}-{id}", std::process::id()))
 }
 
-fn make_executable(path: &std::path::Path) {
+fn make_executable(_path: &std::path::Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        std::fs::set_permissions(_path, std::fs::Permissions::from_mode(0o755))
             .expect("chmod fake adb script");
     }
 }
@@ -460,7 +460,7 @@ async fn detect_env_var_wins() {
         || {
             let adb = Adb::detect().expect("detect with RUNST_ADB set");
             let expected = script.path().to_path_buf();
-            assert_eq!(adb.executable(), &expected);
+            assert_eq!(adb.executable(), Some(&expected));
         },
     );
 }
@@ -480,7 +480,7 @@ async fn detect_probes_path_dirs() {
         || {
             let adb = Adb::detect().expect("detect via PATH");
             let expected = dir.path().join("adb");
-            assert_eq!(adb.executable(), &expected);
+            assert_eq!(adb.executable(), Some(&expected));
         },
     );
 }
@@ -502,7 +502,7 @@ async fn detect_env_missing_file_falls_through() {
         || {
             let adb = Adb::detect().expect("env 坏路径应回落到 PATH");
             let expected = dir.path().join("adb");
-            assert_eq!(adb.executable(), &expected);
+            assert_eq!(adb.executable(), Some(&expected));
         },
     );
 }
@@ -525,9 +525,21 @@ async fn detect_falls_back_to_home_local_bin() {
         || {
             let adb = Adb::detect().expect("detect via ~/.local/bin");
             let expected = home.path().join(".local/bin/adb");
-            assert_eq!(adb.executable(), &expected);
+            assert_eq!(adb.executable(), Some(&expected));
         },
     );
+}
+
+#[tokio::test]
+async fn unavailable_adb_returns_not_found_without_spawning() {
+    let adb = Adb::unavailable();
+    assert!(!adb.is_available());
+    assert!(adb.executable().is_none());
+    let err = adb
+        .devices()
+        .await
+        .expect_err("unavailable adb must fail with ExecutableNotFound");
+    assert!(matches!(err, Error::ExecutableNotFound), "got {err:?}");
 }
 
 #[tokio::test]

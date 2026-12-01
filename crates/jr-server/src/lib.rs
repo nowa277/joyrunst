@@ -278,6 +278,17 @@ pub(crate) fn active_handle(state: &AppState) -> Result<Handle, ApiError> {
         .ok_or_else(no_active_device)
 }
 
+/// Uniform 503 error for ADB-dependent endpoints when no `adb` binary was resolved.
+pub(crate) fn require_adb(state: &AppState) -> Result<(), ApiError> {
+    if state.adb.is_available() {
+        Ok(())
+    } else {
+        Err(ApiError::service_unavailable(
+            "ADB not found: install Android Platform-Tools or set JOYRUNST_ADB and restart",
+        ))
+    }
+}
+
 /// Standard 400 error for single-device RS endpoints when no session is active.
 pub(crate) fn no_active_device() -> ApiError {
     ApiError::bad_request("no active device")
@@ -415,6 +426,9 @@ async fn post_settings(State(state): State<Arc<AppState>>, body: Bytes) -> Respo
 }
 
 async fn post_connect(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+    if let Err(error) = require_adb(&state) {
+        return error.into_response();
+    }
     let data = match parse_object(&body) {
         Ok(data) => data,
         Err(error) => return error.into_response(),

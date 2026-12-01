@@ -27,15 +27,15 @@ const ADB_FILE: &str = "adb.exe";
 #[cfg(not(windows))]
 const ADB_FILE: &str = "adb";
 
-/// Handle to a resolved `adb` executable.
+/// Handle to a resolved `adb` executable, or an explicit unavailable marker for offline mode.
 #[derive(Debug, Clone)]
 pub struct Adb {
-    executable: PathBuf,
+    executable: Option<PathBuf>,
 }
 
 impl Adb {
     /// Resolves the `adb` binary via a single probe chain (pitfalls #R12):
-    /// `JOYRUNST_ADB` -> `RUNST_ADB` -> `PATH` directories -> `~/.local/bin/adb`.
+    /// `JOYRUNST_ADB` -> `RUNST_ADB` -> `PATH` directories -> `~/.local/bin/adb` -> executable directory.
     ///
     /// # Errors
     /// Returns [`Error::ExecutableNotFound`] if no candidate exists as a regular file.
@@ -44,19 +44,37 @@ impl Adb {
             .or_else(path_candidate)
             .or_else(home_candidate)
             .or_else(exe_dir_candidate)
-            .map(|executable| Self { executable })
+            .map(|executable| Self {
+                executable: Some(executable),
+            })
             .ok_or(Error::ExecutableNotFound)
     }
 
-    /// Constructs a handle from an explicit binary path (for injecting fake `adb` scripts in tests; production callers use [`Adb::detect`]).
-    pub fn from_path(path: PathBuf) -> Self {
-        Self { executable: path }
+    /// Constructs an unavailable handle that rejects every subprocess invocation with
+    /// [`Error::ExecutableNotFound`] without spawning a child process.
+    #[must_use]
+    pub fn unavailable() -> Self {
+        Self { executable: None }
     }
 
-    /// Path to the resolved `adb` binary.
+    /// Constructs a handle from an explicit binary path (for injecting fake `adb` scripts in tests; production callers use [`Adb::detect`]).
     #[must_use]
-    pub fn executable(&self) -> &PathBuf {
-        &self.executable
+    pub fn from_path(path: PathBuf) -> Self {
+        Self {
+            executable: Some(path),
+        }
+    }
+
+    /// Returns whether an `adb` binary path was configured.
+    #[must_use]
+    pub fn is_available(&self) -> bool {
+        self.executable.is_some()
+    }
+
+    /// Path to the resolved `adb` binary, or `None` when [`Adb::unavailable`].
+    #[must_use]
+    pub fn executable(&self) -> Option<&PathBuf> {
+        self.executable.as_ref()
     }
 
     /// Runs an `adb` subcommand at the raw layer: merges stdout + stderr (lossy UTF-8, trimmed),
@@ -96,7 +114,10 @@ impl Adb {
         args: &[&str],
         timeout: Duration,
     ) -> Result<(i32, String, String), Error> {
-        let mut cmd = tokio::process::Command::new(&self.executable);
+        let Some(executable) = &self.executable else {
+            return Err(Error::ExecutableNotFound);
+        };
+        let mut cmd = tokio::process::Command::new(executable);
         cmd.args(args).kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: prevent console flash in GUI shell
