@@ -64,7 +64,11 @@ fn env_path(primary: &str, legacy: &str) -> Option<PathBuf> {
 /// so existing user data is never orphaned).
 fn joyrunst_dir() -> PathBuf {
     env_path("JOYRUNST_HOME", "RUNST_HOME").unwrap_or_else(|| {
-        let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".to_owned()));
+        let home = PathBuf::from(
+            std::env::var("HOME")
+                .or_else(|_| std::env::var("USERPROFILE"))
+                .unwrap_or_else(|_| ".".to_owned()),
+        );
         let primary = home.join(".joyrunst");
         let legacy = home.join(".runst");
         if primary.exists() || !legacy.exists() {
