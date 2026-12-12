@@ -31,3 +31,7 @@ __pycache__/
 /apk/
 
 *.idsig
+
+# 本地面部素材 (day/night 与 fjd 参考图; 仅本地留用, 不入库)
+# 目录约 28.5 MB, 代码与文档均无引用; 如需公开请单独走 LFS 或发布产物
+/assets/face/
